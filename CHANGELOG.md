@@ -6,6 +6,10 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+### Security
+
+- Update the glob version bundled with E2B to 14.0.6 to fix [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c) in npm package installations.
+
 ## [0.2.16] - 2026-11-21
 
 ### Fixed
