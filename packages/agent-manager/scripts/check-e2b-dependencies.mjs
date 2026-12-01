@@ -14,15 +14,14 @@ const e2bRequire = createRequire(require.resolve('e2b'));
 const globRequire = createRequire(e2bRequire.resolve('glob'));
 const globPackagePath = e2bRequire.resolve('glob/package.json');
 const globPackage = e2bRequire('glob/package.json');
+const minimatchPackage = globRequire('minimatch/package.json');
 assert.equal(require('e2b/package.json').version, '2.61.0');
-assert.equal(globPackage.version, '14.0.3');
-assert.equal(globRequire('minimatch/package.json').version, '11.0.3');
+assert.equal(globPackage.version, '14.0.6');
+assert.equal(minimatchPackage.version, '11.0.10');
 const { Minimatch } = globRequire('minimatch');
-const amplified = new Minimatch('**/../a/b/'.repeat(12) + 'target.txt', {
-  optimizationLevel: 2, braceExpandMax: 64,
-});
-assert(amplified.set.length <= 64, 'globparts preprocessing must respect the expansion limit');
-assert.equal(amplified.match('target.txt'), false);
+assert.throws(() => new Minimatch('**/../fixture/*.txt', {
+  optimizationLevel: 2, braceExpandMax: 1,
+}), { name: 'RangeError', message: /too many patterns/ });
 
 // Exercise the ESM entry that E2B dynamically imports, rather than a host copy.
 const { glob } = await import(pathToFileURL(join(dirname(globPackagePath), globPackage.module)).href);
@@ -39,6 +38,9 @@ try {
     'src/.hidden.txt', 'src/file.txt', 'src/ignored/drop.txt', 'src/ignored/keep.txt', 'src/nested/entry.js',
   ]);
   assert(files.every((entry) => entry.isFile() && fs.existsSync(entry.fullpath())));
+  assert.deepEqual(await glob('src/ignored/*.txt', {
+    cwd: directory, ignore: 'src/ignored/drop.txt',
+  }), ['src/ignored/keep.txt']);
 
   // Public SDK template hashing exercises recursive traversal, Path objects,
   // dotfiles and the .dockerignore matcher without creating a remote sandbox.
@@ -90,7 +92,8 @@ try {
     assert.equal(reads, 1);
     assert.equal(readsAfterReject, 0);
   }
-  console.log('E2B dependency checks passed: SDK hashing, glob matching, amplification limit, cancellation and timeout; glob 14.0.3 / minimatch 11.0.3');
+  console.log('E2B dependency checks passed: SDK hashing, glob matching, amplification limit, cancellation and timeout;'
+    + ` glob ${globPackage.version} / minimatch ${minimatchPackage.version}`);
 } finally {
   fs.rmSync(directory, { recursive: true, force: true });
 }
