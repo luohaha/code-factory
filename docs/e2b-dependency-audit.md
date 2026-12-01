@@ -9,9 +9,11 @@ The v0.2.10 Agent Manager lockfile resolved `e2b@2.61.0 → glob@13.0.6 → mini
 - [GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4) affects glob 9.0.0 through 14.0.1; 14.0.2 fixes traversal continuing after an AbortSignal cancellation.
 - [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) affects minimatch below 11.0.1. Pattern preprocessing at optimization level 2 can amplify globparts and then perform quadratic comparisons.
 
-The latest published E2B, 2.62.0, still declares `glob: ^13.0.6`. Upgrading E2B alone therefore does not fix either finding. Do not apply npm's proposed downgrade to E2B 2.0.3.
+At the time, E2B 2.62.0 still declared `glob: ^13.0.6`, so upgrading the SDK alone would have left both findings in place.
 
-Keep the already integrated E2B SDK at exactly 2.61.0 and apply a single scoped override, `e2b → glob: 14.0.3`. Its supported dependency graph supplies minimatch 11.0.3 and path-scurry 3.0.0. Do not override minimatch alone underneath glob 13: minimatch 11 removes APIs consumed by the older glob implementation. There are no unrelated dependency upgrades.
+The initial remediation kept E2B at 2.61.0 and applied a single scoped override, `e2b → glob: 14.0.3`, with minimatch 11.0.3 and path-scurry 3.0.0. Overriding minimatch alone under glob 13 would break APIs used by the older glob implementation.
+
+The scoped override now uses glob 14.0.6 to address [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), which affects glob 13.0.5 through 14.0.5. The regenerated lockfile resolves minimatch 11.0.10, and the installed-package checks verify both versions. E2B 2.61.0 and its resolved dependency tree are still bundled.
 
 ## Delivering the fix through npm
 
@@ -32,10 +34,10 @@ Native E2B commands, files, lifecycle operations and cancellation use Sandbox SD
 `scripts/check-e2b-dependencies.mjs` resolves from the package under test and checks:
 
 - Actual E2B/glob/minimatch versions, including after tarball installation.
-- glob's ESM entry, globstar/brace matching, dotfiles and Path results.
+- glob's ESM entry, globstar/brace matching, dotfiles, Path results, and ignore patterns.
 - Public E2B `Template.toJSON(..., true)` hashing, recursive directory discovery, `.dockerignore` exclusion and re-inclusion, and included dotfile changes.
 - AbortController cancellation and AbortSignal timeout with an in-flight directory listing: no child traversal or directory reads after rejection.
-- minimatch optimization level 2 respecting a configured expansion bound for a repeated `**/..` pattern.
+- minimatch optimization level 2 rejecting expansion over a small configured limit.
 
 The backend suite runs this check in a bounded subprocess. `release:smoke` repeats it against the installed tarball and audits that installation at the moderate threshold before checking HTTP health and dashboard HTML. The general `release:audit` blocking threshold remains high.
 
@@ -54,4 +56,4 @@ Validation on 2026-11-01: clean installs succeeded; both production audits retur
 
 ## Upstream follow-up condition
 
-Remove the override and E2B bundle together once a compatible E2B release declares a patched glob range (at least 14.0.2) with patched minimatch (at least 11.0.1), and both clean source and tarball installations pass audits and these checks without overrides. Until then, assess E2B updates explicitly rather than automatically widening its version range. Windows-specific matching and live E2B network behavior are not covered by the local checks.
+Remove the override and E2B bundle together once a compatible E2B release declares a patched glob range (at least 14.0.6) with patched minimatch, and both clean source and tarball installations pass audits and these checks without overrides. Until then, assess E2B updates explicitly rather than automatically widening its version range. Windows-specific matching and live E2B network behavior are not covered by the local checks.
