@@ -5,12 +5,22 @@ import type {
   AgentInvocation,
   NormalizedAgentEvent,
   NormalizedAgentTrace,
+  ProtocolInputCloseReason,
   RdInvocationInput,
   ReviewInvocationInput,
   StreamingAgentInvocation,
 } from './types.js';
 
 const FOLLOW_UP_START_TIMEOUT_MS = 10_000;
+const TASK_REFRESH_TIMEOUT_MS = 5_000;
+const IDLE_GRACE_MS = 500;
+
+// Claude Code 2.1.239+ publishes the current background task set after a repeated initialize.
+function canRefreshBackgroundTasks(version: unknown): boolean {
+  if (typeof version !== 'string') return false;
+  const [major = 0, minor = 0, patch = 0] = version.split('.').map(Number);
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 239)));
+}
 
 function assistantText(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
@@ -111,6 +121,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return {
       ...legacy,
       args: [...legacy.args, '--input-format', 'stream-json', '--replay-user-messages'],
+      environment: { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
       isUnsupported: (stderr) => /(?:unknown|unrecognized) option ['"]?--(?:input-format|replay-user-messages)\b/i.test(stderr),
       connect: (io) => {
         const pending = new Map<string, () => void>();
@@ -118,47 +129,87 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         const initialMessageId = randomUUID();
         let sessionId: string | undefined;
         let closing = false;
-        let completedRdTurn = false;
+        let initialTurnComplete = false;
         let betweenTurns = false;
         let hasBackgroundWork = false;
-        let followUpTimer: NodeJS.Timeout | undefined;
-        const clearFollowUpTimer = () => {
-          if (followUpTimer) clearTimeout(followUpTimer);
-          followUpTimer = undefined;
+        let canRefreshTasks = false;
+        let taskRefresh: { id: string; acknowledged: boolean } | undefined;
+        let sessionBusy = false;
+        let followUpExpired = false;
+        let timer: NodeJS.Timeout | undefined;
+        const clearWait = () => {
+          clearTimeout(timer);
+          timer = undefined;
         };
-        const closeInput = () => {
-          clearFollowUpTimer();
+        const resetCloseCheck = () => {
+          clearWait();
+          followUpExpired = false;
+          taskRefresh = undefined;
+        };
+        const closeInput = (reason: ProtocolInputCloseReason) => {
+          resetCloseCheck();
           if (closing) return;
           closing = true;
-          io.endInput();
+          io.endInput(reason);
         };
-        const closeWhenIdle = () => {
-          if (completedRdTurn && !hasBackgroundWork && pending.size === 0) closeInput();
+        const armTimer = (ms: number, onTimeout: () => void) => {
+          if (timer) return;
+          timer = setTimeout(() => {
+            timer = undefined;
+            onTimeout();
+          }, ms);
+          timer.unref();
         };
-        const waitForFollowUpStart = () => {
-          followUpTimer ??= setTimeout(closeInput, FOLLOW_UP_START_TIMEOUT_MS);
-          followUpTimer.unref();
+        const refreshTasks = (isRetry: boolean) => {
+          const refresh = { id: randomUUID(), acknowledged: false };
+          taskRefresh = refresh;
+          armTimer(TASK_REFRESH_TIMEOUT_MS, () => {
+            if (isRetry) {
+              armTimer(IDLE_GRACE_MS, () => closeInput(refresh.acknowledged ? 'refresh_snapshot_timeout' : 'refresh_ack_timeout'));
+            } else {
+              refreshTasks(true);
+            }
+          });
+          if (!io.write({ type: 'control_request', request_id: refresh.id, request: { subtype: 'initialize' } })) {
+            closeInput('input_unwritable');
+          }
         };
-        const enterBetweenTurns = () => {
-          betweenTurns = true;
-          if (!closing && pending.size > 0) waitForFollowUpStart();
+        const checkForClose = (freshSnapshot = false) => {
+          if (closing) return;
+          if (!betweenTurns || hasBackgroundWork || sessionBusy) {
+            resetCloseCheck();
+          } else if (pending.size > 0 && !followUpExpired) {
+            armTimer(FOLLOW_UP_START_TIMEOUT_MS, () => {
+              followUpExpired = true;
+              checkForClose();
+            });
+          } else if (freshSnapshot) {
+            closeInput(pending.size > 0 ? 'follow_up_timeout' : 'tasks_drained');
+          } else if (canRefreshTasks) {
+            if (!taskRefresh) refreshTasks(false);
+          } else if (pending.size > 0) {
+            closeInput('follow_up_timeout');
+          } else {
+            armTimer(IDLE_GRACE_MS, () => closeInput('legacy_idle'));
+          }
         };
         const followUpStarted = () => {
           betweenTurns = false;
-          clearFollowUpTimer();
+          checkForClose();
         };
         const send = (text: string, uuid: string) => io.write({
           type: 'user', message: { role: 'user', content: text }, uuid, parent_tool_use_id: null,
         });
         return {
-          dispose: clearFollowUpTimer,
+          dispose: clearWait,
           start: () => { send(legacy.input, initialMessageId); },
           steer: (input, onDelivered) => {
             if (closing) return 'defer';
             const uuid = randomUUID();
             if (!send(input.text, uuid)) return 'defer';
             pending.set(uuid, onDelivered);
-            if (betweenTurns) waitForFollowUpStart();
+            resetCloseCheck();
+            checkForClose();
             return 'submitted';
           },
           receive: (line) => {
@@ -167,13 +218,36 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             const raw = event.raw;
             if (raw.type === 'system' && raw.subtype === 'init' && typeof raw.session_id === 'string' && raw.parent_tool_use_id == null) {
               sessionId ??= raw.session_id;
-              if (raw.session_id === sessionId) followUpStarted();
+              if (raw.session_id === sessionId) {
+                canRefreshTasks = canRefreshBackgroundTasks(raw.claude_code_version);
+                followUpStarted();
+              }
+            }
+            if (raw.type === 'control_response' && raw.response && typeof raw.response === 'object') {
+              const response = raw.response;
+              if (taskRefresh && 'request_id' in response && response.request_id === taskRefresh.id) {
+                taskRefresh.acknowledged = 'subtype' in response && response.subtype === 'success';
+                if (!taskRefresh.acknowledged) {
+                  canRefreshTasks = false;
+                  taskRefresh = undefined;
+                  clearWait();
+                  checkForClose();
+                }
+                return;
+              }
+            }
+            if (raw.type === 'system' && raw.subtype === 'session_state_changed'
+              && (raw.state === 'idle' || raw.state === 'running' || raw.state === 'requires_action')) {
+              sessionBusy = raw.state !== 'idle';
+              checkForClose();
             }
             if (raw.type === 'system' && raw.subtype === 'background_tasks_changed' && Array.isArray(raw.tasks)) {
+              const previouslyActive = hasBackgroundWork;
               hasBackgroundWork = raw.tasks.some((task: unknown) => task && typeof task === 'object'
                 && 'task_id' in task && typeof task.task_id === 'string'
                 && (!('ambient' in task) || task.ambient !== true));
-              closeWhenIdle();
+              // A snapshot already in flight can precede the answer to our refresh.
+              checkForClose(canRefreshTasks ? taskRefresh?.acknowledged : previouslyActive);
             }
             if (raw.type === 'user' && raw.isReplay === true && typeof raw.uuid === 'string' && pending.has(raw.uuid)) {
               replayed.add(raw.uuid);
@@ -190,22 +264,23 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // A task notification can finish its own turn without answering an RD prompt or reply.
             if (origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'task-notification'
               && !answered?.some((uuid: unknown) => uuid === initialMessageId || (typeof uuid === 'string' && pending.has(uuid)))) {
-              if (completedRdTurn) enterBetweenTurns();
+              betweenTurns = initialTurnComplete;
+              checkForClose();
               return;
             }
-            clearFollowUpTimer();
             if (event.kind === 'completed' && raw.subtype === 'success') {
+              resetCloseCheck();
               for (const uuid of answered ?? replayed) {
                 if (typeof uuid !== 'string') continue;
                 pending.get(uuid)?.();
                 pending.delete(uuid);
               }
-              completedRdTurn = true;
-              enterBetweenTurns();
-              io.complete();
-              closeWhenIdle();
+              initialTurnComplete ||= !answered?.length || answered.includes(initialMessageId);
+              betweenTurns = initialTurnComplete;
+              if (initialTurnComplete) io.complete();
+              checkForClose();
             } else {
-              closeInput();
+              closeInput('result_error');
             }
             replayed.clear();
             io.emit(event);

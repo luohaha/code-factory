@@ -6,7 +6,8 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { AgentManager } from '../src/core/agent-manager.ts';
-import { silentLogger } from '../src/infrastructure/logger.ts';
+import type { ManagerEvent } from '../src/core/types.ts';
+import { silentLogger, type LogContext, type Logger } from '../src/infrastructure/logger.ts';
 import { HeadlessProcessRunner, type ProcessRunRequest } from '../src/runtime/process-runner.ts';
 import { SqliteAgentManagerStore } from '../src/storage/sqlite-store.ts';
 
@@ -95,7 +96,10 @@ const claudeFixture = String.raw`
         result();
       } else if (prompt.includes('COMPLETE_BEFORE_REPLY')) {
         result();
-        setTimeout(() => {}, 400);
+        process.stdin.once('end', () => {
+          console.log('input-ended');
+          setTimeout(() => {}, 400);
+        });
       } else if (prompt.includes('LATE_CORRECTION') || prompt.includes('The complete body of this pending message')) result();
       else tool('tool');
       return;
@@ -200,14 +204,14 @@ const claudeStdinFixture = (closeInput: boolean) => String.raw`
 `;
 
 function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: string,
-  { initialMessage, readyMarker = provider === 'codex' ? 'commandExecution' : 'tool_use', timeoutMs = 3_000 }: {
-    initialMessage?: string; readyMarker?: string; timeoutMs?: number;
+  { initialMessage, readyMarker = provider === 'codex' ? 'commandExecution' : 'tool_use', timeoutMs = 3_000, logger = silentLogger }: {
+    initialMessage?: string; readyMarker?: string; timeoutMs?: number; logger?: Logger;
   } = {}) {
   const workspaceRoot = mkdtempSync(join(tmpdir(), 'headless-steer-test-'));
   const runner = new HeadlessProcessRunner();
   const requests: ProcessRunRequest[] = [];
   const manager = new AgentManager({
-    workspaceRoot, store: new SqliteAgentManagerStore(':memory:'), logger: silentLogger, timeoutMs,
+    workspaceRoot, store: new SqliteAgentManagerStore(':memory:'), logger, timeoutMs,
     runner: {
       run: (request) => {
         requests.push(request);
@@ -278,7 +282,7 @@ for (const provider of ['codex', 'claude-code'] as const) {
   test(`${provider} queues an oversized reply while the completed CLI is exiting`, { timeout: 8_000 }, async (t) => {
     const { manager, requirement, ready, execution } = fixture(t, provider, provider === 'codex' ? codexFixture : claudeFixture, {
       initialMessage: 'COMPLETE_BEFORE_REPLY',
-      readyMarker: provider === 'codex' ? '"method":"turn/completed"' : '"type":"result"',
+      readyMarker: provider === 'codex' ? '"method":"turn/completed"' : 'input-ended',
     });
     const initialMessage = manager.listMessages(requirement.id).find((message) => message.author === 'human')!;
     await ready;
@@ -295,6 +299,78 @@ for (const provider of ['codex', 'claude-code'] as const) {
       [['succeeded', reply.message.sequence], ['succeeded', initialMessage.sequence]]);
   });
 }
+
+test('Claude steers during a result-first background task and resumes ordered replies after EOF', { timeout: 8_000 }, async (t) => {
+  const script = String.raw`
+    const assert = require('node:assert/strict');
+    const { createInterface } = require('node:readline');
+    const { existsSync } = require('node:fs');
+    const emit = (frame) => console.log(JSON.stringify({ session_id: 'test-session', ...frame }));
+    const result = (uuid) => emit({ type: 'result', subtype: 'success', user_message_uuid: uuid });
+    const snapshot = () => emit({ type: 'system', subtype: 'background_tasks_changed', tasks });
+    const resumed = existsSync('release-process');
+    let tasks = resumed ? [] : [{ task_id: 'running-build' }];
+    const input = createInterface({ input: process.stdin });
+    input.on('line', (line) => {
+      const frame = JSON.parse(line);
+      if (frame.type === 'control_request') {
+        assert.equal(frame.request.subtype, 'initialize');
+        emit({ type: 'control_response', response: { request_id: frame.request_id, subtype: 'success' } });
+        snapshot();
+      } else if (frame.message.content.includes('LIVE_REPLY')) {
+        assert.ok(tasks.length);
+        result(frame.uuid);
+        tasks = [];
+        snapshot();
+      } else {
+        if (resumed) assert.match(frame.message.content, /AFTER_EOF_ONE[\s\S]*AFTER_EOF_TWO/);
+        emit({ type: 'system', subtype: 'init', claude_code_version: '2.1.332' });
+        result(frame.uuid);
+      }
+    });
+    input.on('close', () => {
+      if (resumed) return;
+      console.log('input-ended');
+      const hold = setInterval(() => { if (existsSync('release-process')) clearInterval(hold); }, 10);
+    });
+  `;
+  const closes: LogContext[] = [];
+  const logger: Logger = { ...silentLogger, info: (message, context) => {
+    if (message === 'RD streaming input closed' && context) closes.push(context);
+  } };
+  const { manager, requirement, ready, execution, requests, workspaceRoot } = fixture(t, 'claude-code', script, {
+    initialMessage: 'Start the build', readyMarker: 'running-build', logger,
+  });
+  await ready;
+  const run = manager.listRuns(requirement.id)[0]!;
+  const eof = new Promise<void>((resolve) => manager.on('output', ({ line }) => {
+    if (line === 'input-ended') resolve();
+  }));
+  const live = manager.postHumanMessage(requirement.id, 'LIVE_REPLY');
+  await eof;
+  assert.equal(manager.listRuns(requirement.id)[0]?.inputToSequence, live.message.sequence);
+  assert.deepEqual(closes, [{ requirementId: requirement.id, sessionId: requirement.session.id, runId: run.id,
+    provider: 'claude-code', reason: 'tasks_drained', unconfirmedBatches: 0 }]);
+
+  const one = manager.postHumanMessage(requirement.id, 'AFTER_EOF_ONE');
+  const two = manager.postHumanMessage(requirement.id, 'AFTER_EOF_TWO');
+  const resumed = new Promise<void>((resolve) => manager.on('event', (event: ManagerEvent) => {
+    if (event.type === 'run.succeeded' && event.runId !== run.id) resolve();
+  }));
+  writeFileSync(join(workspaceRoot, 'release-process'), '');
+  const first = await execution;
+  assert.equal(first.session.lastConsumedMessageSequence, live.message.sequence);
+  assert.equal(first.session.pendingMessageCount, 2);
+  await resumed;
+  const args = requests[1]!.streamingInvocation!.args;
+  assert.equal(args[args.indexOf('--resume') + 1], 'test-session');
+  const final = manager.getRequirement(requirement.id)!.session;
+  assert.equal(final.id, first.session.id);
+  assert.equal(final.pendingMessageCount, 0);
+  assert.equal(final.lastConsumedMessageSequence, two.message.sequence);
+  assert.deepEqual(manager.listRuns(requirement.id).reverse().map((r) => [r.status, r.inputFromSequence, r.inputToSequence]),
+    [['succeeded', run.inputFromSequence, live.message.sequence], ['succeeded', one.message.sequence, two.message.sequence]]);
+});
 
 for (const outcome of ['failed', 'timed_out', 'cancelled'] as const) {
   test(`Claude Code handles queued replies after input closes and the process settles as ${outcome}`, { timeout: 8_000 }, async (t) => {

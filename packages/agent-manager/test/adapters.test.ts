@@ -3,28 +3,28 @@ import test from 'node:test';
 
 import { ClaudeCodeAdapter } from '../src/runtime/adapters/claude-code.ts';
 import { CodexAdapter } from '../src/runtime/adapters/codex.ts';
-import type { NormalizedAgentEvent, StreamingAgentInvocation } from '../src/runtime/adapters/types.ts';
+import type { NormalizedAgentEvent, ProtocolInputCloseReason, StreamingAgentInvocation } from '../src/runtime/adapters/types.ts';
 
 function protocolFixture(invocation: StreamingAgentInvocation) {
   const writes: Record<string, unknown>[] = [];
   const events: NormalizedAgentEvent[] = [];
   const failures: string[] = [];
   let unsupported = false;
-  let closed = false;
+  const closeReasons: (ProtocolInputCloseReason | undefined)[] = [];
   const protocol = invocation.connect({
     write: (message) => {
-      if (closed) return false;
+      if (closeReasons.length) return false;
       writes.push(message);
       return true;
     },
     emit: (event) => { events.push(event); },
-    endInput: () => { closed = true; },
+    endInput: (reason) => { closeReasons.push(reason); },
     complete: () => {},
     fail: (message) => { failures.push(message); },
     unsupported: () => { unsupported = true; },
   });
   protocol.start();
-  return { protocol, writes, events, failures, unsupported: () => unsupported, closed: () => closed,
+  return { protocol, writes, events, failures, closeReasons, unsupported: () => unsupported, closed: () => closeReasons.length > 0,
     receive: (message: Record<string, unknown>) => protocol.receive(JSON.stringify(message)) };
 }
 
@@ -97,14 +97,172 @@ test('Claude closes stdin after a bounded wait if an unanswered reply never star
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const adapter = new ClaudeCodeAdapter();
   const invocation = adapter.buildRdInvocation({ prompt: 'start', nativeSessionId: null });
-  const { protocol, receive, closed } = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
+  const { protocol, receive, closed, closeReasons } = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
   assert.equal(protocol.steer({ text: 'try another direction', imagePaths: [] }, () => assert.fail('unanswered input')), 'submitted');
   receive({ type: 'result', subtype: 'success', result: 'initial response', user_message_uuids: [] });
   assert.equal(closed(), false);
   t.mock.timers.tick(10_000);
   assert.equal(closed(), true);
+  assert.deepEqual(closeReasons, ['follow_up_timeout']);
   assert.equal(protocol.steer({ text: 'retry', imagePaths: [] }, () => {}), 'defer');
   protocol.dispose?.();
+});
+
+function claudeTaskRefreshFixture() {
+  const adapter = new ClaudeCodeAdapter();
+  const invocation = adapter.buildRdInvocation({ prompt: 'build', nativeSessionId: 'main' });
+  const fixture = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
+  const { receive, writes } = fixture;
+  const tasks = (ids: string[]) => receive({ type: 'system', subtype: 'background_tasks_changed',
+    tasks: ids.map((task_id) => ({ task_id })) });
+  const acknowledgeRefresh = (request = writes.at(-1)!) => {
+    assert.deepEqual(request.request, { subtype: 'initialize' });
+    receive({ type: 'control_response', response: { request_id: request.request_id, subtype: 'success' } });
+  };
+  const result = (uuid: unknown) => receive({ type: 'result', subtype: 'success', user_message_uuid: uuid });
+  receive({ type: 'system', subtype: 'init', session_id: 'main', claude_code_version: '2.1.332' });
+  return { ...fixture, tasks, acknowledgeRefresh, result };
+}
+
+test('Claude confirms the task snapshot after a result and keeps steering live for a delayed task', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { protocol, receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+  result(writes[0]!.uuid);
+  assert.deepEqual(closeReasons, []);
+  const refresh = writes.at(-1)!;
+  tasks([]); // An older snapshot and an unrelated response cannot confirm this refresh.
+  receive({ type: 'control_response', response: { request_id: 'unrelated', subtype: 'success' } });
+  tasks([]);
+  acknowledgeRefresh(refresh);
+  t.mock.timers.tick(4_999);
+  assert.deepEqual(closeReasons, []);
+  tasks(['build']);
+
+  let delivered = false;
+  assert.equal(protocol.steer({ text: 'check progress', imagePaths: [] }, () => { delivered = true; }), 'submitted');
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  assert.equal(delivered, false);
+  result(writes.at(-1)!.uuid);
+  assert.equal(delivered, true);
+  tasks([]);
+  acknowledgeRefresh();
+  tasks([]);
+  tasks([]);
+  assert.deepEqual(closeReasons, ['tasks_drained']);
+  assert.equal(protocol.steer({ text: 'late', imagePaths: [] }, () => assert.fail()), 'defer');
+});
+
+for (const missing of ['ack', 'snapshot'] as const) {
+  test(`Claude finishes an idle turn after a missing refresh ${missing} and one retry`, (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+    result(writes[0]!.uuid);
+    const first = writes.at(-1)!;
+    if (missing === 'snapshot') acknowledgeRefresh(first);
+    t.mock.timers.tick(5_000);
+    const retry = writes.at(-1)!;
+    assert.deepEqual(retry.request, { subtype: 'initialize' });
+    assert.notEqual(retry.request_id, first.request_id);
+    acknowledgeRefresh(first);
+    tasks([]); // The first request can finish after its deadline.
+    if (missing === 'snapshot') acknowledgeRefresh(retry);
+    t.mock.timers.tick(5_000);
+    receive({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+    t.mock.timers.tick(499);
+    assert.deepEqual(closeReasons, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(closeReasons, [missing === 'ack' ? 'refresh_ack_timeout' : 'refresh_snapshot_timeout']);
+    assert.equal(writes.length, 3);
+  });
+}
+
+test('Claude cancels refresh timeout cleanup if background work appears in the final idle grace', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+  result(writes[0]!.uuid);
+  t.mock.timers.tick(5_000);
+  t.mock.timers.tick(5_000);
+  t.mock.timers.tick(499);
+  tasks(['build']);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  tasks([]);
+  acknowledgeRefresh();
+  tasks([]);
+  assert.deepEqual(closeReasons, ['tasks_drained']);
+});
+
+test('Claude gives a reply submitted during an expired follow-up refresh a new start window', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { protocol, receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+  const delivered: string[] = [];
+  const steer = (text: string) => {
+    assert.equal(protocol.steer({ text, imagePaths: [] }, () => delivered.push(text)), 'submitted');
+    return writes.at(-1)!;
+  };
+  const first = steer('first');
+  result(writes[0]!.uuid);
+  t.mock.timers.tick(10_000);
+  acknowledgeRefresh();
+  const second = steer('second');
+  tasks([]);
+  t.mock.timers.tick(9_999);
+  assert.deepEqual(closeReasons, []);
+  assert.equal(writes.at(-1), second);
+  assert.deepEqual(delivered, []);
+  receive({ ...second, isReplay: true });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  receive({ type: 'result', subtype: 'success', user_message_uuids: [first.uuid, second.uuid] });
+  acknowledgeRefresh();
+  tasks([]);
+  assert.deepEqual(delivered, ['first', 'second']);
+  assert.deepEqual(closeReasons, ['tasks_drained']);
+});
+
+test('Claude checks for delayed background tasks before closing for an unanswered reply', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const adapter = new ClaudeCodeAdapter();
+  const invocation = adapter.buildRdInvocation({ prompt: 'build', nativeSessionId: null });
+  const { protocol, receive, writes, closeReasons } = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
+  const answerRefresh = (tasks: { task_id: string }[]) => {
+    const request = writes.at(-1)!;
+    assert.deepEqual(request.request, { subtype: 'initialize' });
+    receive({ type: 'control_response', response: { request_id: request.request_id, subtype: 'success' } });
+    receive({ type: 'system', subtype: 'background_tasks_changed', tasks });
+  };
+  receive({ type: 'system', subtype: 'init', session_id: 'main', claude_code_version: '2.1.332' });
+  assert.equal(protocol.steer({ text: 'correction', imagePaths: [] }, () => assert.fail('unanswered')), 'submitted');
+  receive({ type: 'result', subtype: 'success', user_message_uuid: writes[0]!.uuid });
+  t.mock.timers.tick(10_000);
+  answerRefresh([{ task_id: 'build' }]);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  receive({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(closeReasons, []);
+  answerRefresh([]);
+  assert.deepEqual(closeReasons, ['follow_up_timeout']);
+});
+
+test('Claude lets older streams publish background work after the result and finish without a refresh', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const adapter = new ClaudeCodeAdapter();
+  const invocation = adapter.buildRdInvocation({ prompt: 'build', nativeSessionId: null });
+  const { receive, writes, closeReasons } = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
+  receive({ type: 'system', subtype: 'init', session_id: 'main', claude_code_version: '2.1.238' });
+  receive({ type: 'system', subtype: 'session_state_changed', state: 'running' });
+  receive({ type: 'result', subtype: 'success', user_message_uuid: writes[0]!.uuid });
+  t.mock.timers.tick(60_000);
+  receive({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+  t.mock.timers.tick(100);
+  receive({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'build' }] });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  receive({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+  assert.deepEqual(closeReasons, ['tasks_drained']);
+  assert.equal(writes.length, 1);
 });
 
 test('Claude keeps resumed stdin open when a background task reports a result before the RD turn', (t) => {
@@ -132,8 +290,25 @@ test('Claude keeps resumed stdin open when a background task reports a result be
     user_message_uuids: [writes[0]!.uuid, reply.uuid],
   });
   assert.equal(delivered, true);
+  t.mock.timers.tick(500);
   assert.equal(closed(), true);
   assert.equal(events.at(-1)?.message, 'Here is the plan');
+});
+
+test('Claude waits for the initial prompt when a notification answers only a submitted reply', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const adapter = new ClaudeCodeAdapter();
+  const invocation = adapter.buildRdInvocation({ prompt: 'continue', nativeSessionId: 'main' });
+  const { receive, protocol, writes, closeReasons } = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
+  let delivered = false;
+  protocol.steer({ text: 'reply', imagePaths: [] }, () => { delivered = true; });
+  receive({ type: 'result', subtype: 'success', origin: { kind: 'task-notification' }, user_message_uuid: writes[1]!.uuid });
+  assert.equal(delivered, true);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  receive({ type: 'result', subtype: 'success', user_message_uuid: writes[0]!.uuid });
+  t.mock.timers.tick(500);
+  assert.deepEqual(closeReasons, ['legacy_idle']);
 });
 
 test('Claude accepts a reply after a result while background work keeps the process alive', () => {
@@ -156,7 +331,8 @@ test('Claude accepts a reply after a result while background work keeps the proc
   assert.equal(closed(), true);
 });
 
-test('Claude keeps waiting for a submitted reply when the last background task ends', () => {
+test('Claude keeps waiting for a submitted reply when the last background task ends', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const adapter = new ClaudeCodeAdapter();
   const invocation = adapter.buildRdInvocation({ prompt: 'start the build', nativeSessionId: null });
   const { protocol, receive, writes, closed } = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
@@ -169,6 +345,7 @@ test('Claude keeps waiting for a submitted reply when the last background task e
   assert.equal(closed(), false);
   receive({ type: 'result', subtype: 'success', user_message_uuids: [writes[1]!.uuid] });
   assert.equal(delivered, true);
+  t.mock.timers.tick(500);
   assert.equal(closed(), true);
 });
 
@@ -188,6 +365,8 @@ test('Claude times out a late reply that never starts after a result with backgr
   t.mock.timers.tick(9_999);
   assert.equal(closed(), false);
   assert.equal(protocol.steer({ text: 'is it done?', imagePaths: [] }, unacknowledged), 'submitted');
+  t.mock.timers.tick(9_999);
+  assert.equal(closed(), false);
   t.mock.timers.tick(1);
   assert.equal(closed(), true);
   assert.equal(protocol.steer({ text: 'retry', imagePaths: [] }, unacknowledged), 'defer');
@@ -211,6 +390,7 @@ test('Claude leaves stdin open once a late follow-up starts while background wor
 
   receive({ type: 'result', subtype: 'success', user_message_uuids: [writes[1]!.uuid] });
   assert.equal(delivered, true);
+  t.mock.timers.tick(500);
   assert.equal(closed(), true);
 });
 
@@ -262,6 +442,7 @@ test('Claude follow-up init keeps stdin open before the first slow assistant res
   assert.equal(protocol.steer({ text: 'third', imagePaths: [] }, () => delivered.push('third')), 'submitted');
   receive({ type: 'result', subtype: 'success', user_message_uuids: writes.slice(1).map((message) => message.uuid) });
   assert.deepEqual(delivered, ['second', 'third']);
+  t.mock.timers.tick(500);
   assert.equal(closed(), true);
   protocol.dispose?.();
 });
