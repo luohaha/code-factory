@@ -2059,7 +2059,13 @@ export class AgentManager extends EventEmitter {
           if (checkInput) activeRun.checkHeadlessInput = checkInput;
           else delete activeRun.checkHeadlessInput;
         },
-        onStreamingInputClosed: () => { activeRun.streamingInputClosed = true; },
+        onStreamingInputClosed: (reason) => {
+          activeRun.streamingInputClosed = true;
+          this.logger.info('RD streaming input closed', {
+            requirementId, sessionId: started.session.id, runId, provider: requirement.provider, reason: reason ?? 'unspecified',
+            unconfirmedBatches: activeRun.offeredSteering.filter((batch) => !batch.delivered).length,
+          });
+        },
         onStreamingWriteFailed: () => {
           if (activeRun.offeredSteering.length > 0) activeRun.resumeAfterInputClosed = true;
         },

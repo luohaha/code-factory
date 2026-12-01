@@ -18,10 +18,13 @@ export interface SteeringInput {
 
 export type SendSteering = (input: SteeringInput, onDelivered: () => void) => 'submitted' | 'defer' | 'unsupported';
 
+export type ProtocolInputCloseReason = 'tasks_drained' | 'legacy_idle'
+  | 'follow_up_timeout' | 'result_error' | 'input_unwritable';
+
 export interface AgentProtocolIO {
   write(message: Record<string, unknown>): boolean;
   emit(event: NormalizedAgentEvent): void;
-  endInput(): void;
+  endInput(reason?: ProtocolInputCloseReason): void;
   complete(): void;
   fail(message: string): void;
   unsupported(): void;
@@ -35,6 +38,7 @@ export interface AgentProtocol {
 }
 
 export interface StreamingAgentInvocation extends AgentInvocation {
+  environment?: Readonly<Record<string, string>>;
   connect(io: AgentProtocolIO): AgentProtocol;
   isUnsupported(stderr: string): boolean;
 }

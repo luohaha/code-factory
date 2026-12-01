@@ -1,9 +1,12 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 
-import type { AgentAdapter, AgentInvocation, NormalizedAgentEvent, SendSteering, StreamingAgentInvocation } from './adapters/types.js';
+import type { AgentAdapter, AgentInvocation, NormalizedAgentEvent, ProtocolInputCloseReason, SendSteering, StreamingAgentInvocation } from './adapters/types.js';
 import type { RunOutcome } from '../core/types.js';
 
 const MIN_STREAMING_FRAME_LIMIT_BYTES = 8 * 1024 * 1024;
+
+export type StreamingInputCloseReason = ProtocolInputCloseReason | 'protocol_end' | 'cancelled' | 'timed_out'
+  | 'failed' | 'unsupported' | 'stdin_error' | 'stdin_closed' | 'process_exit';
 
 export interface ProcessRunRequest {
   invocation: AgentInvocation;
@@ -19,7 +22,7 @@ export interface ProcessRunRequest {
   onOutput?: (line: string) => void;
   onEvent?: (event: NormalizedAgentEvent) => void;
   onSteeringReady?: (send: SendSteering, checkInput?: () => Promise<boolean>) => void;
-  onStreamingInputClosed?: () => void;
+  onStreamingInputClosed?: (reason?: StreamingInputCloseReason) => void;
   onStreamingWriteFailed?: () => void;
   onStreamingFallback?: () => void;
 }
@@ -146,7 +149,7 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
         detached: process.platform !== 'win32',
         shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, ...request.environment },
+        env: { ...process.env, ...request.environment, ...streaming?.environment },
       });
 
       let stdoutBuffer = '';
@@ -227,10 +230,10 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
         resolve({ status: 'failed', exitCode: code, nativeSessionId, finalMessage, error: detail });
       };
 
-      const notifyStreamingInputClosed = () => {
+      const notifyStreamingInputClosed = (reason: StreamingInputCloseReason) => {
         if (!streaming || streamingInputClosed) return;
         streamingInputClosed = true;
-        request.onStreamingInputClosed?.();
+        request.onStreamingInputClosed?.(reason);
       };
 
       const canWriteInput = () => !termination && !rootExit && !settled && !streamingInputClosed && child.stdin.writable;
@@ -246,7 +249,7 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
       const terminate = (reason: NonNullable<typeof termination>) => {
         if (termination || settled) return;
         termination = reason;
-        notifyStreamingInputClosed();
+        notifyStreamingInputClosed(reason);
         descendants = child.pid === undefined || process.platform === 'win32' ? [] : descendantsOf(child.pid);
         signalProcessTree(child, 'SIGTERM', descendants);
         forceKill = setTimeout(() => {
@@ -279,8 +282,8 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
           return true;
         },
         emit: emitEvent,
-        endInput: () => {
-          notifyStreamingInputClosed();
+        endInput: (reason) => {
+          notifyStreamingInputClosed(reason ?? 'protocol_end');
           if (child.stdin.writable) child.stdin.end();
         },
         complete: () => { protocolCompleted = true; },
@@ -329,10 +332,10 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
         stderr = appendCapped(stderr, chunk, request.maxOutputBytes);
       });
       child.stdin.on('error', () => {
-        notifyStreamingInputClosed();
+        notifyStreamingInputClosed('stdin_error');
         if (streaming && !settled) request.onStreamingWriteFailed?.();
       });
-      child.stdin.once('close', notifyStreamingInputClosed);
+      child.stdin.once('close', () => notifyStreamingInputClosed('stdin_closed'));
 
       armTimeout();
       request.signal?.addEventListener('abort', onAbort, { once: true });
@@ -354,7 +357,7 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
       });
       child.once('exit', (code, signal) => {
         rootExit = { code, signal };
-        notifyStreamingInputClosed();
+        notifyStreamingInputClosed('process_exit');
       });
       child.once('close', (code, signal) => {
         if (settled) return;
