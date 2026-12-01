@@ -93,25 +93,29 @@ test('code-factory-cli help discovers the supported RD commands', async () => {
   }
 });
 
-test('message CLI reports explicit Jev refusals and otherwise returns ordinary success', async () => {
-  for (const rejected of [true, false]) {
-    const message = 'Jev rejected this message as unnecessary; it was not delivered.';
-    const payload = rejected ? { accepted: false, error: message } : { accepted: true, queued: false };
+test('message CLI reports delivery errors and otherwise returns ordinary success', async () => {
+  const responses = [
+    { status: 409, payload: { error: 'Message delivery failed because Requirement req_target is already done.' } },
+    { status: 422, payload: { accepted: false, error: 'Jev rejected this message as unnecessary; it was not delivered.' } },
+    { status: 202, payload: { accepted: true, queued: false } },
+  ];
+  for (const { status, payload } of responses) {
     const output: string[] = [];
     const errors: string[] = [];
     let calls = 0;
     const runtime = testRuntime([], output, errors);
     runtime.fetch = async () => {
       calls += 1;
-      return Response.json(payload, { status: rejected ? 422 : 202 });
+      return Response.json(payload, { status });
     };
     const result = await runCodeFactoryCli(['requirement', 'message', '--requirement-id', 'req_target', '--message', 'Thanks!'], runtime);
-    assert.equal(result, rejected ? 1 : 0);
     assert.equal(calls, 1);
-    if (rejected) {
+    if (payload.error) {
+      assert.equal(result, 1);
       assert.equal(output.join(''), '');
-      assert.ok(errors.join('').includes(message));
+      assert.ok(errors.join('').includes(`Code Factory API returned ${status}: ${payload.error}`));
     } else {
+      assert.equal(result, 0);
       assert.deepEqual(JSON.parse(output.join('')), payload);
       assert.equal(errors.join(''), '');
     }

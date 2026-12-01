@@ -87,7 +87,7 @@ The service listens only on the loopback interface by default and currently has 
 | POST | /api/agent/requirements | Propose a follow-up Requirement from an RD Agent |
 | POST | /api/agent/requirements/:id/action | Apply a lifecycle action to a Requirement proposed by the current RD Agent |
 | GET | /api/agent/requirements/:id/related | List a source Requirement's direct parent and children |
-| POST | /api/agent/requirements/:id/related/:targetId/messages | Message any other Requirement's RD Agent by ID |
+| POST | /api/agent/requirements/:id/related/:targetId/messages | Message another Requirement's RD Agent by ID |
 
 URL-encode IDs used in path parameters. Requirement, Session, Run, PR, and ReviewRequest lists are ordered with the most recently updated or created items first. Messages and events are ordered by ascending sequence number. List responses use:
 
@@ -999,7 +999,9 @@ Persists an RD Agent message in any other known Requirement and starts or queues
 }
 ~~~
 
-Success: 202 Accepted with `accepted`, source and target IDs, `queued`, the persisted `message`, and the current target `requirement`. The message has `author=rd_agent`, `sourceRequirementId` equal to the source, and `deliverToRd=true`. A DONE target reports `queued=true` and retains its completed Requirement and Session state. Its Agent messages remain pending until a human reply reactivates the original Session, which consumes the queued messages and reply in order. Returns 400 for invalid input or mismatched source Session, 404 for an unknown source or target, and 409 for a self-message or CANCELLED target.
+On success, the endpoint returns `202 Accepted` with `accepted`, source and target IDs, `queued`, the persisted `message`, and the current target `requirement`. The message has `author=rd_agent`, `sourceRequirementId` equal to the source, and `deliverToRd=true`. Invalid input or a mismatched source Session returns 400, and an unknown source or target returns 404.
+
+A self-message or a DONE or CANCELLED target returns `409 Conflict`. For a DONE target, the `error` identifies the completed Requirement and reports that delivery failed. The Manager checks the target state before Jev and again before applying its decision. If the target becomes DONE or CANCELLED during the Jev check, the sender receives `409 Conflict` regardless of the Jev decision. A rejected message adds no conversation entry and starts no Run. The CLI reports the error and exits 1, and Native Agent receives it as a tool error.
 
 When `jevApiKey` is configured, every valid direct message is checked by Jev before persistence or target wake-up. The check sends the source and target Requirement IDs, titles and descriptions, candidate message, and up to five latest conversation messages from each Requirement to `jev-latest`. Both histories are labeled separately and ordered oldest to newest, with author and body; if fewer than five messages exist, all available messages are included. Only an explicit unnecessary-message decision returns 422 with `{accepted: false, code: "jev_message_unnecessary", error: "Jev rejected this message as unnecessary; it was not delivered. ..."}`, without saving the message or waking either agent. The CLI exits 1 and Native Agent receives the same feedback as a tool error. Rejections are returned directly to the sender rather than appended as new conversation input. A missing key, failed or malformed response, timeout (10 seconds), or key change during the check falls back to normal delivery with the ordinary 202 success response and no extra sender notice. Manager shutdown still prevents delivery and returns 503.
 

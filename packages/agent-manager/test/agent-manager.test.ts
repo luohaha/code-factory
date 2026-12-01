@@ -24,6 +24,7 @@ import {
   PULL_REQUEST_STATUS_TRIGGER_ID,
 } from '../src/triggers/github/pull-request-triggers.ts';
 import { SqliteAgentManagerStore } from '../src/storage/sqlite-store.ts';
+import { StoreConflictError } from '../src/storage/store.ts';
 import { TIMER_AGENT_TRIGGER_ID } from '../src/triggers/timer-agent-trigger.ts';
 import type { PullRequest, RunOutcome } from '../src/core/types.ts';
 
@@ -1478,121 +1479,69 @@ test('RD Agents can inspect relations and message any other Requirement by ID', 
   }
 });
 
-test('RD Agent messages queue on done work until a human replies and reject a cancelled target', async () => {
-  const store = new SqliteAgentManagerStore(':memory:');
+test('RD Agent messages reject done targets before and after a Jev decision', async () => {
   const runner = new DeferredRunner();
-  const manager = new AgentManager({ workspaceRoot: process.cwd(), store, runner, logger: silentLogger,
+  const finishCheck = Promise.withResolvers<void>();
+  const unnecessaryMessage = 'Thanks for the update.';
+  let checks = 0;
+  const manager = new AgentManager({
+    workspaceRoot: process.cwd(),
+    store: new SqliteAgentManagerStore(':memory:'),
+    runner,
+    logger: silentLogger,
     configuration: { ...DEFAULT_AGENT_MANAGER_CONFIGURATION, jevApiKey: 'test-key' },
-    jevMessageDecision: async () => 'deliver', jevWakeDecision: async () => ({ kind: 'wait' }),
+    jevMessageDecision: async (_key, { message }) => {
+      checks += 1;
+      await finishCheck.promise;
+      return message === unnecessaryMessage ? 'reject' : 'deliver';
+    },
+    jevWakeDecision: async () => ({ kind: 'wait' }),
   });
   try {
-    const completedParent = manager.createRequirement({
-      title: 'Completed parent',
-      description: 'Wait for a human before resuming coordination',
-      provider: 'codex',
-    });
-    const completedChild = manager.createRequirement({
-      title: 'Completed parent child',
-      description: 'Send a follow-up to the parent',
-      provider: 'codex',
-      createdBy: 'rd_agent',
-      parentRequirementId: completedParent.id,
-      sourceSessionId: completedParent.session.id,
-    });
-    store.beginRun({
-      runId: 'run-related-completed',
-      requirementId: completedParent.id,
-      role: 'rd',
-      provider: 'codex',
-      taskSummary: 'Complete the parent',
-      now: '2026-09-18T00:00:00.000Z',
-    });
-    store.finishRdRun('run-related-completed', {
+    const source = manager.createRequirement({ title: 'Sender', description: 'Send a follow-up', provider: 'codex' });
+    const target = manager.createRequirement({ title: 'Recipient', description: 'Finish the contract', provider: 'codex' });
+    const run = manager.runRequirement(target.id);
+    runner.resolvers[0]?.({
       status: 'succeeded',
       exitCode: 0,
-      nativeSessionId: 'native-related-parent',
+      nativeSessionId: 'native-recipient',
       finalMessage: 'ready',
       error: null,
-    }, '2026-09-18T00:01:00.000Z');
-    const completed = manager.confirmRequirement(completedParent.id);
+    });
+    await run;
+    const conversation = manager.listMessages(target.id);
+    const send = (message: string) => manager.postRequirementAgentMessage(source.id, source.session.id, target.id, message);
+    const pendingDelivery = send('Sent while the target is waiting for confirmation.');
+    const pendingRejection = send(unnecessaryMessage);
+    assert.equal(checks, 2);
 
-    const queued = await manager.postRequirementAgentMessage(
-      completedChild.id,
-      completedChild.session.id,
-      completedParent.id,
-      'Please extend the completed contract.',
-    );
-    assert.equal(queued.queued, true);
-    assert.equal(queued.message.author, 'rd_agent');
-    assert.equal(queued.message.sourceRequirementId, completedChild.id);
-    assert.equal(queued.message.deliverToRd, true);
-    assert.equal(queued.requirement.status, 'done');
-    assert.equal(queued.requirement.session.state, 'completed');
-    assert.equal(queued.requirement.completedAt, completed.completedAt);
-    assert.equal(queued.requirement.session.pendingMessageCount, 1);
-    assert.equal(queued.requirement.session.lastConsumedMessageSequence, 0);
-
-    const followUp = await manager.postRequirementAgentMessage(
-      completedChild.id, completedChild.session.id, completedParent.id, 'Additional contract details.',
-    );
-    assert.equal(followUp.queued, true);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(runner.requests.length, 0);
-    assert.equal(manager.listRuns(completedParent.id).length, 1);
-    const stillCompleted = manager.getRequirement(completedParent.id);
-    assert.equal(stillCompleted?.status, 'done');
-    assert.equal(stillCompleted?.session.state, 'completed');
-    assert.equal(stillCompleted?.completedAt, completed.completedAt);
-    assert.equal(stillCompleted?.session.pendingMessageCount, 2);
-    assert.deepEqual(manager.listMessages(completedParent.id).map((message) => message.body), [
-      'Please extend the completed contract.', 'Additional contract details.',
+    const completed = manager.confirmRequirement(target.id);
+    finishCheck.resolve();
+    const doneError = (error: unknown) => {
+      assert.ok(error instanceof StoreConflictError, String(error));
+      assert.equal(error.message, `Message delivery failed because Requirement ${target.id} is already done.`);
+      return true;
+    };
+    await Promise.all([
+      assert.rejects(pendingDelivery, doneError),
+      assert.rejects(pendingRejection, doneError),
     ]);
+    await assert.rejects(send('Sent after the target was completed.'), doneError);
 
-    const reply = manager.postHumanMessage(completedParent.id, 'Please process the queued Agent messages.');
-    assert.equal(reply.queued, false);
-    assert.equal(reply.requirement.status, 'doing');
-    assert.equal(reply.requirement.completedAt, null);
-    assert.equal(reply.requirement.session.id, completedParent.session.id);
-    assert.equal(reply.requirement.session.state, 'running');
-    assert.equal(runner.requests.length, 1);
-    assert.ok(runner.requests[0]?.invocation.args.includes('native-related-parent'));
-    const prompt = runner.requests[0]?.invocation.input ?? '';
-    assert.match(prompt, /Please extend the completed contract\./);
-    assert.match(prompt, /Additional contract details\./);
-    assert.match(prompt, /Please process the queued Agent messages\./);
-    assert.ok(prompt.indexOf('Please extend') < prompt.indexOf('Additional contract'));
-    assert.ok(prompt.indexOf('Additional contract') < prompt.indexOf('Please process'));
-    runner.resolvers[0]?.({
-      status: 'succeeded', exitCode: 0, nativeSessionId: 'native-related-parent',
-      finalMessage: 'updated', error: null,
-    });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(manager.getRequirement(completedParent.id)?.session.pendingMessageCount, 0);
-    assert.equal(manager.getRequirement(completedParent.id)?.session.lastConsumedMessageSequence, reply.message.sequence);
-
-    const cancelledParent = manager.createRequirement({
-      title: 'Cancelled parent',
-      description: 'Remain terminal',
-      provider: 'codex',
-    });
-    const cancelledChild = manager.createRequirement({
-      title: 'Cancelled parent child',
-      description: 'Cannot revive the cancelled parent',
-      provider: 'codex',
-      createdBy: 'rd_agent',
-      parentRequirementId: cancelledParent.id,
-      sourceSessionId: cancelledParent.session.id,
-    });
-    manager.deleteRequirement(cancelledParent.id);
+    const cancelled = manager.createRequirement({ title: 'Cancelled', description: 'Remain terminal', provider: 'codex' });
+    manager.deleteRequirement(cancelled.id);
     await assert.rejects(
-      () => manager.postRequirementAgentMessage(
-        cancelledChild.id,
-        cancelledChild.session.id,
-        cancelledParent.id,
-        'This target must stay cancelled.',
-      ),
+      () => manager.postRequirementAgentMessage(source.id, source.session.id, cancelled.id, 'Sent after cancellation.'),
       /already cancelled/,
     );
+
+    assert.equal(checks, 2);
+    assert.deepEqual(manager.getRequirement(target.id), completed);
+    assert.deepEqual(manager.listMessages(target.id), conversation);
+    assert.deepEqual(manager.listMessages(cancelled.id), []);
+    assert.deepEqual(manager.listMessages(source.id), []);
+    assert.equal(runner.requests.length, 1);
+    assert.equal(manager.listRuns(target.id).length, 1);
   } finally {
     await manager.close();
   }
@@ -1624,7 +1573,7 @@ test('Agent Manager resumes deferred replies without replaying RD output', async
       'register PRs', 'propose separate TODO follow-ups',
       'manage those proposals with lifecycle actions',
       'inspect direct parent/child requirements',
-      'message any other Requirement by ID', 'manage wake-up timers', 'code-factory-cli --help',
+      'message other Requirements by ID', 'manage wake-up timers', 'code-factory-cli --help',
       'Track started tasks to completion', 'provider wait/monitor tools',
       'only for work guaranteed to continue independently afterward', 'cancel unneeded recurring timers',
     ]) {
