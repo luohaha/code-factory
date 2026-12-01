@@ -1519,21 +1519,15 @@ export class AgentManager extends EventEmitter {
   ): Promise<{ message: RequirementMessage; queued: boolean; requirement: RequirementWithSession }> {
     if (this.#closed) throw new JevMessageDeliveryError('jev_message_check_unavailable', 'Agent Manager is shutting down; the message was not delivered.');
     const source = this.requireAgentSource(sourceRequirementId, sourceSessionId);
-    let target = this.requireRequirement(targetRequirementId);
-    if (source.id === target.id) {
+    if (source.id === targetRequirementId) {
       throw new StoreConflictError('An RD Agent cannot message its own Requirement');
     }
-    if (target.status === 'cancelled') {
-      throw new StoreConflictError(`Requirement ${targetRequirementId} is already cancelled`);
-    }
+    const initialTarget = this.requireAgentMessageTarget(targetRequirementId);
     if (!body.trim()) throw new TypeError('message must be a non-empty string');
-    await this.checkJevAgentMessage(source, target, body);
+    await this.checkJevAgentMessage(source, initialTarget, body);
     if (this.#closed) throw new JevMessageDeliveryError('jev_message_check_unavailable', 'Agent Manager is shutting down; the message was not delivered.');
     this.requireAgentSource(sourceRequirementId, sourceSessionId);
-    target = this.requireRequirement(targetRequirementId);
-    if (target.status === 'cancelled') {
-      throw new StoreConflictError(`Requirement ${targetRequirementId} is already cancelled`);
-    }
+    const target = this.requireAgentMessageTarget(targetRequirementId);
     const message = this.appendMessage({
       requirementId: target.id,
       sessionId: target.session.id,
@@ -1542,8 +1536,7 @@ export class AgentManager extends EventEmitter {
       body,
       deliverToRd: true,
     });
-    const queued = target.status === 'done'
-      || target.session.state === 'running' || target.session.autoResumePaused;
+    const queued = target.session.state === 'running' || target.session.autoResumePaused;
     if (!queued) {
       void this.startRdRun(target.id).catch((error: unknown) => {
         this.logger.error('RD run failed unexpectedly', { requirementId: target.id, error });
@@ -2524,8 +2517,8 @@ export class AgentManager extends EventEmitter {
         'For every commit you create, append this exact trailer after a blank line: `Co-authored-by: code-factory <333128126+code-factory-bot@users.noreply.github.com>`. Preserve the trailer when amending your commits so GitHub attributes Code Factory as a co-author.',
       ] : []),
       native
-        ? 'Use the native Code Factory tools to register PRs, propose separate TODO follow-ups, manage those proposals, inspect direct parent or child Requirements, message any other Requirement by ID, manage timers, and publish artifacts for browser download.'
-        : 'Use code-factory-cli to register PRs; propose separate TODO follow-ups; manage those proposals with lifecycle actions; inspect direct parent/child requirements; message any other Requirement by ID; manage wake-up timers; and publish artifacts for browser download. Discover commands with code-factory-cli --help; do not call HTTP endpoints directly.',
+        ? 'Use the native Code Factory tools to register PRs, propose separate TODO follow-ups, manage those proposals, inspect direct parent or child Requirements, message other Requirements by ID, manage timers, and publish artifacts for browser download.'
+        : 'Use code-factory-cli to register PRs; propose separate TODO follow-ups; manage those proposals with lifecycle actions; inspect direct parent/child requirements; message other Requirements by ID; manage wake-up timers; and publish artifacts for browser download. Discover commands with code-factory-cli --help; do not call HTTP endpoints directly.',
       'Keep inter-agent communication concise. Send a message only when the recipient needs information or action to advance the work, and include only the context needed to act. Skip courtesy acknowledgments, repeated status updates, and redundant back-and-forth to conserve tokens.',
       'When available, Jev checks direct agent messages before delivery. If it rejects a message as unnecessary, do not resend or rephrase it without new information or action the recipient needs.',
       'Register PRs immediately after creation and refresh after your own metadata changes. Report registration failures without recreating PRs. The GitHub reconciler owns lifecycle; never register just to mirror status events.',
@@ -2557,6 +2550,17 @@ export class AgentManager extends EventEmitter {
     const requirement = this.requireRequirement(requirementId);
     if (requirement.session.id !== sourceSessionId) {
       throw new TypeError('sourceSessionId must belong to source Requirement');
+    }
+    return requirement;
+  }
+
+  private requireAgentMessageTarget(requirementId: string): RequirementWithSession {
+    const requirement = this.requireRequirement(requirementId);
+    if (requirement.status === 'done') {
+      throw new StoreConflictError(`Message delivery failed because Requirement ${requirementId} is already done.`);
+    }
+    if (requirement.status === 'cancelled') {
+      throw new StoreConflictError(`Requirement ${requirementId} is already cancelled`);
     }
     return requirement;
   }

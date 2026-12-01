@@ -145,14 +145,14 @@ CODE_FACTORY_SESSION_ID.`;
 
 const REQUIREMENT_MESSAGE_HELP = `Usage: code-factory-cli requirement message [options]
 
-Send a message to any other Requirement's RD Agent when its ID is known. The
-message is persisted in the target Requirement conversation and starts or queues
-its RD Agent. Messages to a completed target stay queued until a human replies.
-A cancelled target is rejected. When configured, Jev checks necessity before
-delivery. Explicitly unnecessary messages are not delivered; the command reports
-Jev's rejection to the sender and exits 1. With no key or a failed check, messages
-are delivered normally without an extra notice. Do not resend a rejected message
-without new information or action the recipient needs.
+Send a message to another Requirement's RD Agent by ID. An accepted message is
+saved in the target conversation and starts or queues its RD Agent. For a done or
+cancelled target, the command reports a delivery error and exits 1.
+
+When configured, Jev checks necessity before delivery. The command reports Jev's
+rejection to the sender and exits 1 when Jev finds the message unnecessary. With
+no key or a failed check, messages are delivered normally. Do not resend a message
+Jev rejected without new information or action the recipient needs.
 
 Required options:
   --requirement-id ID     Target Requirement ID
