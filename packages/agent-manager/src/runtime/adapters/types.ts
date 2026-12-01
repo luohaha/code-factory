@@ -18,7 +18,7 @@ export interface SteeringInput {
 
 export type SendSteering = (input: SteeringInput, onDelivered: () => void) => 'submitted' | 'defer' | 'unsupported';
 
-export type ProtocolInputCloseReason = 'tasks_drained' | 'legacy_idle'
+export type ProtocolInputCloseReason = 'tasks_drained' | 'legacy_idle' | 'refresh_ack_timeout' | 'refresh_snapshot_timeout'
   | 'follow_up_timeout' | 'result_error' | 'input_unwritable';
 
 export interface AgentProtocolIO {

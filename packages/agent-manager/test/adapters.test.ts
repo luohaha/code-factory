@@ -108,11 +108,11 @@ test('Claude closes stdin after a bounded wait if an unanswered reply never star
   protocol.dispose?.();
 });
 
-test('Claude confirms the task snapshot after a result and keeps steering live for a delayed task', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+function claudeTaskRefreshFixture() {
   const adapter = new ClaudeCodeAdapter();
   const invocation = adapter.buildRdInvocation({ prompt: 'build', nativeSessionId: 'main' });
-  const { protocol, receive, writes, closeReasons } = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
+  const fixture = protocolFixture(adapter.buildStreamingRdInvocation(invocation));
+  const { receive, writes } = fixture;
   const tasks = (ids: string[]) => receive({ type: 'system', subtype: 'background_tasks_changed',
     tasks: ids.map((task_id) => ({ task_id })) });
   const acknowledgeRefresh = (request = writes.at(-1)!) => {
@@ -121,6 +121,12 @@ test('Claude confirms the task snapshot after a result and keeps steering live f
   };
   const result = (uuid: unknown) => receive({ type: 'result', subtype: 'success', user_message_uuid: uuid });
   receive({ type: 'system', subtype: 'init', session_id: 'main', claude_code_version: '2.1.332' });
+  return { ...fixture, tasks, acknowledgeRefresh, result };
+}
+
+test('Claude confirms the task snapshot after a result and keeps steering live for a delayed task', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { protocol, receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
   result(writes[0]!.uuid);
   assert.deepEqual(closeReasons, []);
   const refresh = writes.at(-1)!;
@@ -128,7 +134,7 @@ test('Claude confirms the task snapshot after a result and keeps steering live f
   receive({ type: 'control_response', response: { request_id: 'unrelated', subtype: 'success' } });
   tasks([]);
   acknowledgeRefresh(refresh);
-  t.mock.timers.tick(60_000);
+  t.mock.timers.tick(4_999);
   assert.deepEqual(closeReasons, []);
   tasks(['build']);
 
@@ -145,6 +151,74 @@ test('Claude confirms the task snapshot after a result and keeps steering live f
   tasks([]);
   assert.deepEqual(closeReasons, ['tasks_drained']);
   assert.equal(protocol.steer({ text: 'late', imagePaths: [] }, () => assert.fail()), 'defer');
+});
+
+for (const missing of ['ack', 'snapshot'] as const) {
+  test(`Claude finishes an idle turn after a missing refresh ${missing} and one retry`, (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+    result(writes[0]!.uuid);
+    const first = writes.at(-1)!;
+    if (missing === 'snapshot') acknowledgeRefresh(first);
+    t.mock.timers.tick(5_000);
+    const retry = writes.at(-1)!;
+    assert.deepEqual(retry.request, { subtype: 'initialize' });
+    assert.notEqual(retry.request_id, first.request_id);
+    acknowledgeRefresh(first);
+    tasks([]); // The first request can finish after its deadline.
+    if (missing === 'snapshot') acknowledgeRefresh(retry);
+    t.mock.timers.tick(5_000);
+    receive({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+    t.mock.timers.tick(499);
+    assert.deepEqual(closeReasons, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(closeReasons, [missing === 'ack' ? 'refresh_ack_timeout' : 'refresh_snapshot_timeout']);
+    assert.equal(writes.length, 3);
+  });
+}
+
+test('Claude cancels refresh timeout cleanup if background work appears in the final idle grace', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+  result(writes[0]!.uuid);
+  t.mock.timers.tick(5_000);
+  t.mock.timers.tick(5_000);
+  t.mock.timers.tick(499);
+  tasks(['build']);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  tasks([]);
+  acknowledgeRefresh();
+  tasks([]);
+  assert.deepEqual(closeReasons, ['tasks_drained']);
+});
+
+test('Claude gives a reply submitted during an expired follow-up refresh a new start window', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { protocol, receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+  const delivered: string[] = [];
+  const steer = (text: string) => {
+    assert.equal(protocol.steer({ text, imagePaths: [] }, () => delivered.push(text)), 'submitted');
+    return writes.at(-1)!;
+  };
+  const first = steer('first');
+  result(writes[0]!.uuid);
+  t.mock.timers.tick(10_000);
+  acknowledgeRefresh();
+  const second = steer('second');
+  tasks([]);
+  t.mock.timers.tick(9_999);
+  assert.deepEqual(closeReasons, []);
+  assert.equal(writes.at(-1), second);
+  assert.deepEqual(delivered, []);
+  receive({ ...second, isReplay: true });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(closeReasons, []);
+  receive({ type: 'result', subtype: 'success', user_message_uuids: [first.uuid, second.uuid] });
+  acknowledgeRefresh();
+  tasks([]);
+  assert.deepEqual(delivered, ['first', 'second']);
+  assert.deepEqual(closeReasons, ['tasks_drained']);
 });
 
 test('Claude checks for delayed background tasks before closing for an unanswered reply', (t) => {
@@ -291,6 +365,8 @@ test('Claude times out a late reply that never starts after a result with backgr
   t.mock.timers.tick(9_999);
   assert.equal(closed(), false);
   assert.equal(protocol.steer({ text: 'is it done?', imagePaths: [] }, unacknowledged), 'submitted');
+  t.mock.timers.tick(9_999);
+  assert.equal(closed(), false);
   t.mock.timers.tick(1);
   assert.equal(closed(), true);
   assert.equal(protocol.steer({ text: 'retry', imagePaths: [] }, unacknowledged), 'defer');

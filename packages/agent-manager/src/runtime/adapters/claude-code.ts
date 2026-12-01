@@ -12,7 +12,8 @@ import type {
 } from './types.js';
 
 const FOLLOW_UP_START_TIMEOUT_MS = 10_000;
-const LEGACY_IDLE_GRACE_MS = 500;
+const TASK_REFRESH_TIMEOUT_MS = 5_000;
+const IDLE_GRACE_MS = 500;
 
 // Claude Code 2.1.239+ publishes the current background task set after a repeated initialize.
 function canRefreshBackgroundTasks(version: unknown): boolean {
@@ -136,53 +137,60 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         let sessionBusy = false;
         let followUpExpired = false;
         let timer: NodeJS.Timeout | undefined;
-        let timerReason: 'legacy_idle' | 'follow_up_timeout' | undefined;
         const clearWait = () => {
           clearTimeout(timer);
           timer = undefined;
-          timerReason = undefined;
+        };
+        const resetCloseCheck = () => {
+          clearWait();
+          followUpExpired = false;
+          taskRefresh = undefined;
         };
         const closeInput = (reason: ProtocolInputCloseReason) => {
-          clearWait();
+          resetCloseCheck();
           if (closing) return;
           closing = true;
           io.endInput(reason);
         };
-        const waitToClose = (reason: 'legacy_idle' | 'follow_up_timeout', ms: number) => {
-          if (timerReason === reason) return;
-          clearWait();
-          timerReason = reason;
+        const armTimer = (ms: number, onTimeout: () => void) => {
+          if (timer) return;
           timer = setTimeout(() => {
-            if (reason === 'legacy_idle') closeInput(reason);
-            else {
-              followUpExpired = true;
-              checkForClose();
-            }
+            timer = undefined;
+            onTimeout();
           }, ms);
           timer.unref();
+        };
+        const refreshTasks = (isRetry: boolean) => {
+          const refresh = { id: randomUUID(), acknowledged: false };
+          taskRefresh = refresh;
+          armTimer(TASK_REFRESH_TIMEOUT_MS, () => {
+            if (isRetry) {
+              armTimer(IDLE_GRACE_MS, () => closeInput(refresh.acknowledged ? 'refresh_snapshot_timeout' : 'refresh_ack_timeout'));
+            } else {
+              refreshTasks(true);
+            }
+          });
+          if (!io.write({ type: 'control_request', request_id: refresh.id, request: { subtype: 'initialize' } })) {
+            closeInput('input_unwritable');
+          }
         };
         const checkForClose = (freshSnapshot = false) => {
           if (closing) return;
           if (!betweenTurns || hasBackgroundWork || sessionBusy) {
-            clearWait();
-            followUpExpired = false;
-            taskRefresh = undefined;
+            resetCloseCheck();
           } else if (pending.size > 0 && !followUpExpired) {
-            taskRefresh = undefined;
-            waitToClose('follow_up_timeout', FOLLOW_UP_START_TIMEOUT_MS);
+            armTimer(FOLLOW_UP_START_TIMEOUT_MS, () => {
+              followUpExpired = true;
+              checkForClose();
+            });
           } else if (freshSnapshot) {
             closeInput(pending.size > 0 ? 'follow_up_timeout' : 'tasks_drained');
           } else if (canRefreshTasks) {
-            clearWait();
-            if (taskRefresh) return;
-            taskRefresh = { id: randomUUID(), acknowledged: false };
-            if (!io.write({ type: 'control_request', request_id: taskRefresh.id, request: { subtype: 'initialize' } })) {
-              closeInput('input_unwritable');
-            }
+            if (!taskRefresh) refreshTasks(false);
           } else if (pending.size > 0) {
             closeInput('follow_up_timeout');
           } else {
-            waitToClose('legacy_idle', LEGACY_IDLE_GRACE_MS);
+            armTimer(IDLE_GRACE_MS, () => closeInput('legacy_idle'));
           }
         };
         const followUpStarted = () => {
@@ -200,6 +208,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             const uuid = randomUUID();
             if (!send(input.text, uuid)) return 'defer';
             pending.set(uuid, onDelivered);
+            resetCloseCheck();
             checkForClose();
             return 'submitted';
           },
@@ -221,6 +230,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
                 if (!taskRefresh.acknowledged) {
                   canRefreshTasks = false;
                   taskRefresh = undefined;
+                  clearWait();
                   checkForClose();
                 }
                 return;
@@ -259,9 +269,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
               return;
             }
             if (event.kind === 'completed' && raw.subtype === 'success') {
-              clearWait();
-              followUpExpired = false;
-              taskRefresh = undefined;
+              resetCloseCheck();
               for (const uuid of answered ?? replayed) {
                 if (typeof uuid !== 'string') continue;
                 pending.get(uuid)?.();
