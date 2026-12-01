@@ -1524,10 +1524,13 @@ export class AgentManager extends EventEmitter {
     }
     const initialTarget = this.requireAgentMessageTarget(targetRequirementId);
     if (!body.trim()) throw new TypeError('message must be a non-empty string');
-    await this.checkJevAgentMessage(source, initialTarget, body);
+    const jevDecision = await this.checkJevAgentMessage(source, initialTarget, body);
     if (this.#closed) throw new JevMessageDeliveryError('jev_message_check_unavailable', 'Agent Manager is shutting down; the message was not delivered.');
     this.requireAgentSource(sourceRequirementId, sourceSessionId);
     const target = this.requireAgentMessageTarget(targetRequirementId);
+    if (jevDecision === 'reject') {
+      throw new JevMessageDeliveryError('jev_message_unnecessary', 'Jev rejected this message as unnecessary; it was not delivered. Do not resend it without new information or action the recipient needs.');
+    }
     const message = this.appendMessage({
       requirementId: target.id,
       sessionId: target.session.id,
@@ -1551,7 +1554,11 @@ export class AgentManager extends EventEmitter {
     return { message, queued, requirement: this.requireRequirement(target.id) };
   }
 
-  private async checkJevAgentMessage(source: RequirementWithSession, target: RequirementWithSession, body: string): Promise<void> {
+  private async checkJevAgentMessage(
+    source: RequirementWithSession,
+    target: RequirementWithSession,
+    body: string,
+  ): Promise<JevMessageDecision | undefined> {
     const apiKey = this.#configuration.jevApiKey;
     if (!apiKey) return;
     const controller = new AbortController();
@@ -1582,9 +1589,7 @@ export class AgentManager extends EventEmitter {
     this.logger.info('Jev agent message decision received', {
       sourceRequirementId: source.id, targetRequirementId: target.id, decision,
     });
-    if (decision === 'reject') {
-      throw new JevMessageDeliveryError('jev_message_unnecessary', 'Jev rejected this message as unnecessary; it was not delivered. Do not resend it without new information or action the recipient needs.');
-    }
+    return decision;
   }
 
   interruptRdRun(requirementId: string, mode: 'stop' | 'steer' = 'stop'): { runId: string } {

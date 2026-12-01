@@ -24,6 +24,7 @@ import {
   PULL_REQUEST_STATUS_TRIGGER_ID,
 } from '../src/triggers/github/pull-request-triggers.ts';
 import { SqliteAgentManagerStore } from '../src/storage/sqlite-store.ts';
+import { StoreConflictError } from '../src/storage/store.ts';
 import { TIMER_AGENT_TRIGGER_ID } from '../src/triggers/timer-agent-trigger.ts';
 import type { PullRequest, RunOutcome } from '../src/core/types.ts';
 
@@ -1478,9 +1479,10 @@ test('RD Agents can inspect relations and message any other Requirement by ID', 
   }
 });
 
-test('RD Agent messages reject done targets before Jev and recheck completion before delivery', async () => {
+test('RD Agent messages reject done targets before and after a Jev decision', async () => {
   const runner = new DeferredRunner();
-  const decision = Promise.withResolvers<'deliver'>();
+  const finishCheck = Promise.withResolvers<void>();
+  const unnecessaryMessage = 'Thanks for the update.';
   let checks = 0;
   const manager = new AgentManager({
     workspaceRoot: process.cwd(),
@@ -1488,9 +1490,10 @@ test('RD Agent messages reject done targets before Jev and recheck completion be
     runner,
     logger: silentLogger,
     configuration: { ...DEFAULT_AGENT_MANAGER_CONFIGURATION, jevApiKey: 'test-key' },
-    jevMessageDecision: async () => {
+    jevMessageDecision: async (_key, { message }) => {
       checks += 1;
-      return decision.promise;
+      await finishCheck.promise;
+      return message === unnecessaryMessage ? 'reject' : 'deliver';
     },
     jevWakeDecision: async () => ({ kind: 'wait' }),
   });
@@ -1508,13 +1511,21 @@ test('RD Agent messages reject done targets before Jev and recheck completion be
     await run;
     const conversation = manager.listMessages(target.id);
     const send = (message: string) => manager.postRequirementAgentMessage(source.id, source.session.id, target.id, message);
-    const pending = send('Sent while the target is waiting for confirmation.');
-    assert.equal(checks, 1);
+    const pendingDelivery = send('Sent while the target is waiting for confirmation.');
+    const pendingRejection = send(unnecessaryMessage);
+    assert.equal(checks, 2);
 
     const completed = manager.confirmRequirement(target.id);
-    decision.resolve('deliver');
-    const doneError = /Message delivery failed because Requirement .* is already done/;
-    await assert.rejects(pending, doneError);
+    finishCheck.resolve();
+    const doneError = (error: unknown) => {
+      assert.ok(error instanceof StoreConflictError, String(error));
+      assert.equal(error.message, `Message delivery failed because Requirement ${target.id} is already done.`);
+      return true;
+    };
+    await Promise.all([
+      assert.rejects(pendingDelivery, doneError),
+      assert.rejects(pendingRejection, doneError),
+    ]);
     await assert.rejects(send('Sent after the target was completed.'), doneError);
 
     const cancelled = manager.createRequirement({ title: 'Cancelled', description: 'Remain terminal', provider: 'codex' });
@@ -1524,7 +1535,7 @@ test('RD Agent messages reject done targets before Jev and recheck completion be
       /already cancelled/,
     );
 
-    assert.equal(checks, 1);
+    assert.equal(checks, 2);
     assert.deepEqual(manager.getRequirement(target.id), completed);
     assert.deepEqual(manager.listMessages(target.id), conversation);
     assert.deepEqual(manager.listMessages(cancelled.id), []);
