@@ -15,13 +15,15 @@ The initial remediation kept E2B at 2.61.0 and applied a single scoped override,
 
 The scoped override now uses glob 14.0.6 to address [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), which affects glob 13.0.5 through 14.0.5. The regenerated lockfile resolves minimatch 11.0.10, and the installed-package checks verify both versions. E2B 2.61.0 and its resolved dependency tree are still bundled.
 
+The E2B subtree also overrides tar to 8.0.5 for [GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm). The published E2B 2.61.0 manifest expects tar 7. For template uploads, the SDK awaits `create()` with a destination file, which tar 8 supports on Node.js 22 and later. The installed-package check uses the SDK's archive creation options and verifies the resulting file list.
+
 ## Delivering the fix through npm
 
 An override alone fixes a source checkout but does not fix the published application: [npm only applies overrides from the installing project's root manifest](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides). The application's package-lock is not shipped. A disposable npm 11.4.2 experiment also re-resolved the out-of-range glob to 13.0.6 when installing an overridden shrinkwrap package.
 
 `bundleDependencies: ["e2b"]` includes the resolved E2B subtree in the application tarball, preserving the patched versions when installed by a consumer without overrides. Other application dependencies remain ordinary registry dependencies. npm includes the bundled packages' license/notice files. The lockfile retains registry URLs and integrity hashes, and clean `npm ci` is still required before release.
 
-This increases the tarball size and snapshots E2B's transitive dependencies until the next application release. npm's dependency-tree display (`npm ls`) can report glob as `invalid` against E2B's original `^13.0.6` declaration; this is the intentional major-version override, not a failed installation. Verify actual resolution and behavior with `node scripts/check-e2b-dependencies.mjs` and the installed-package smoke, rather than treating a successful source audit as sufficient.
+This increases the tarball size and snapshots E2B's transitive dependencies until the next application release. npm's dependency-tree display (`npm ls`) can report glob and tar as `invalid` against the SDK's declared ranges because both scoped overrides cross a major version. Verify actual resolution and behavior with `node scripts/check-e2b-dependencies.mjs` and the installed-package smoke, rather than treating a successful source audit as sufficient.
 
 When updating this bundled subtree, temporarily remove `bundleDependencies`, update the dependencies/override and lockfile, then restore the bundle setting and regenerate the lockfile before `npm ci`. npm may otherwise retain the previously bundled versions. Review the resulting dependency diff and rerun all checks below.
 
@@ -33,7 +35,8 @@ Native E2B commands, files, lifecycle operations and cancellation use Sandbox SD
 
 `scripts/check-e2b-dependencies.mjs` resolves from the package under test and checks:
 
-- Actual E2B/glob/minimatch versions, including after tarball installation.
+- Actual E2B, glob, minimatch, and tar versions, including after tarball installation.
+- Template archive creation using the E2B uploader's tar options and file list.
 - glob's ESM entry, globstar/brace matching, dotfiles, Path results, and ignore patterns.
 - Public E2B `Template.toJSON(..., true)` hashing, recursive directory discovery, `.dockerignore` exclusion and re-inclusion, and included dotfile changes.
 - AbortController cancellation and AbortSignal timeout with an in-flight directory listing: no child traversal or directory reads after rejection.
@@ -56,4 +59,4 @@ Validation on 2026-11-01: clean installs succeeded; both production audits retur
 
 ## Upstream follow-up condition
 
-Remove the override and E2B bundle together once a compatible E2B release declares a patched glob range (at least 14.0.6) with patched minimatch, and both clean source and tarball installations pass audits and these checks without overrides. Until then, assess E2B updates explicitly rather than automatically widening its version range. Windows-specific matching and live E2B network behavior are not covered by the local checks.
+Remove the overrides and E2B bundle together once a compatible E2B release declares patched glob and tar ranges with patched minimatch, and both clean source and tarball installations pass audits and these checks without overrides. Until then, assess E2B updates explicitly rather than automatically widening its version range. Windows-specific matching and live E2B network behavior are not covered by the local checks.

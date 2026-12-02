@@ -6,9 +6,21 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-02
+
+### Changed
+
+- Simplify dashboard copy and streamline the README, including how Code Factory uses local Codex and Claude Code settings, skills, and memory.
+
+### Fixed
+
+- Keep Claude Code steering input open while background tasks are active, checking for task updates before closing it on Claude Code 2.1.239 and later. Give each new batch of replies its own follow-up deadline.
+- Report direct RD agent messages to completed or cancelled Requirements as delivery errors, including when the target closes while Jev is checking the message.
+
 ### Security
 
 - Update the glob version bundled with E2B to 14.0.6 to fix [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c) in npm package installations.
+- Update the E2B bundle to tar 8.0.5, Agent Manager's WebSocket dependency to ws 8.23.1, and the dashboard's minifier dependency to Terser 5.51.4. These address [GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm), [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), and [GHSA-6jpm-p5cq-9q44](https://github.com/advisories/GHSA-6jpm-p5cq-9q44).
 
 ## [0.2.16] - 2026-11-21
 

@@ -15,9 +15,12 @@ const globRequire = createRequire(e2bRequire.resolve('glob'));
 const globPackagePath = e2bRequire.resolve('glob/package.json');
 const globPackage = e2bRequire('glob/package.json');
 const minimatchPackage = globRequire('minimatch/package.json');
+const tarPackagePath = e2bRequire.resolve('tar/package.json');
+const tarPackage = e2bRequire('tar/package.json');
 assert.equal(require('e2b/package.json').version, '2.61.0');
 assert.equal(globPackage.version, '14.0.6');
 assert.equal(minimatchPackage.version, '11.0.10');
+assert.equal(tarPackage.version, '8.0.5');
 const { Minimatch } = globRequire('minimatch');
 assert.throws(() => new Minimatch('**/../fixture/*.txt', {
   optimizationLevel: 2, braceExpandMax: 1,
@@ -25,6 +28,8 @@ assert.throws(() => new Minimatch('**/../fixture/*.txt', {
 
 // Exercise the ESM entry that E2B dynamically imports, rather than a host copy.
 const { glob } = await import(pathToFileURL(join(dirname(globPackagePath), globPackage.module)).href);
+const tarModule = join(dirname(tarPackagePath), tarPackage.exports['.'].import.default);
+const { create, extract } = await import(pathToFileURL(tarModule).href);
 const { Template } = await import(pathToFileURL(require.resolve('e2b')).href);
 const directory = fs.mkdtempSync(join(tmpdir(), 'code-factory-e2b-dependencies-'));
 try {
@@ -59,6 +64,16 @@ try {
   fs.writeFileSync(join(directory, 'src/.hidden.txt'), 'dotfile change');
   assert.notEqual(await hash(), included);
 
+  // Use the same archive creation options as the SDK's template uploader.
+  const archive = join(directory, 'context.tar.gz');
+  await create({ cwd: directory, file: archive, gzip: true, follow: false, noDirRecurse: true },
+    ['src', 'src/file.txt']);
+  const extracted = join(directory, 'extracted');
+  fs.mkdirSync(extracted);
+  await extract({ file: archive, cwd: extracted });
+  assert.equal(fs.readFileSync(join(extracted, 'src', 'file.txt'), 'utf8'), 'src/file.txt');
+  assert.deepEqual(fs.readdirSync(join(extracted, 'src')), ['file.txt']);
+
   for (const timeout of [false, true]) {
     const controller = new AbortController();
     let reads = 0;
@@ -92,8 +107,9 @@ try {
     assert.equal(reads, 1);
     assert.equal(readsAfterReject, 0);
   }
-  console.log('E2B dependency checks passed: SDK hashing, glob matching, amplification limit, cancellation and timeout;'
-    + ` glob ${globPackage.version} / minimatch ${minimatchPackage.version}`);
+  console.log('E2B dependency checks passed: SDK hashing, archive creation, glob matching,'
+    + ' amplification limit, cancellation and timeout;'
+    + ` glob ${globPackage.version} / minimatch ${minimatchPackage.version} / tar ${tarPackage.version}`);
 } finally {
   fs.rmSync(directory, { recursive: true, force: true });
 }
