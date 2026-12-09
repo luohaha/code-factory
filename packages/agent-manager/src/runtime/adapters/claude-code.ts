@@ -136,6 +136,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         let taskRefresh: { id: string; acknowledged: boolean } | undefined;
         let sessionBusy = false;
         let followUpExpired = false;
+        let waitingForIdleGrace = false;
         let timer: NodeJS.Timeout | undefined;
         const clearWait = () => {
           clearTimeout(timer);
@@ -145,6 +146,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           clearWait();
           followUpExpired = false;
           taskRefresh = undefined;
+          waitingForIdleGrace = false;
         };
         const closeInput = (reason: ProtocolInputCloseReason) => {
           resetCloseCheck();
@@ -178,13 +180,19 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           if (closing) return;
           if (!betweenTurns || hasBackgroundWork || sessionBusy) {
             resetCloseCheck();
+          } else if (waitingForIdleGrace) {
+            return;
           } else if (pending.size > 0 && !followUpExpired) {
             armTimer(FOLLOW_UP_START_TIMEOUT_MS, () => {
               followUpExpired = true;
               checkForClose();
             });
           } else if (freshSnapshot) {
-            closeInput(pending.size > 0 ? 'follow_up_timeout' : 'tasks_drained');
+            // The last task can leave the snapshot before its notification starts a turn.
+            clearWait();
+            taskRefresh = undefined;
+            waitingForIdleGrace = true;
+            armTimer(IDLE_GRACE_MS, () => closeInput(pending.size > 0 ? 'follow_up_timeout' : 'tasks_drained'));
           } else if (canRefreshTasks) {
             if (!taskRefresh) refreshTasks(false);
           } else if (pending.size > 0) {
@@ -239,6 +247,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             if (raw.type === 'system' && raw.subtype === 'session_state_changed'
               && (raw.state === 'idle' || raw.state === 'running' || raw.state === 'requires_action')) {
               sessionBusy = raw.state !== 'idle';
+              checkForClose();
+            }
+            if (raw.type === 'system' && raw.subtype === 'task_notification') {
+              resetCloseCheck();
               checkForClose();
             }
             if (raw.type === 'system' && raw.subtype === 'background_tasks_changed' && Array.isArray(raw.tasks)) {
