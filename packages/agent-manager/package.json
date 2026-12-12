@@ -44,14 +44,14 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json && node scripts/sync-human-skill.mjs && node scripts/prepare-cli.mjs && npm run build:dashboard",
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json && node scripts/sync-e2b.mjs && node scripts/sync-human-skill.mjs && node scripts/prepare-cli.mjs && npm run build:dashboard",
     "build:dashboard": "npm --prefix ../../apps/web run build && node scripts/sync-dashboard.mjs",
     "check:license": "node ../../scripts/check-license.mjs",
     "check:version": "node ../../scripts/check-version.mjs",
     "dev": "tsx src/cli.ts start",
     "prepack": "npm run build",
     "prepublishOnly": "npm run check:version && npm run check:license && npm test && npm run typecheck",
-    "release:audit": "npm audit --omit=dev --audit-level=high && npm --prefix ../../apps/web audit --omit=dev --audit-level=high",
+    "release:audit": "npm audit --include=dev --audit-level=high && npm --prefix ../../apps/web audit --omit=dev --audit-level=high",
     "release:check": "npm run check:version && npm run check:license && npm test && npm run typecheck && npm run release:smoke",
     "release:smoke": "node scripts/smoke-package-install.mjs",
     "test": "tsx --test test/*.test.ts",
@@ -59,24 +59,32 @@
   },
   "devDependencies": {
     "@types/node": "22.19.19",
+    "e2b": "2.61.0",
     "tsx": "4.20.6",
     "typescript": "5.9.3"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "2.16.0",
+    "@connectrpc/connect": "2.2.0",
+    "@connectrpc/connect-web": "2.2.0",
+    "@e2b/dockerfile-utils": "0.1.1",
     "@earendil-works/chord": "1.0.0",
     "@earendil-works/pi-ai": "1.0.0",
     "@earendil-works/pi-durable": "1.0.0",
-    "e2b": "2.61.0",
+    "chalk": "5.6.2",
+    "compare-versions": "6.1.1",
+    "glob": "14.0.6",
+    "openapi-fetch": "0.17.0",
+    "platform": "1.3.6",
+    "tar": "8.0.5",
+    "undici": "8.12.3",
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0"
   },
   "overrides": {
     "e2b": {
-      "glob": "14.0.6",
-      "tar": "8.0.5"
+      "glob": "$glob",
+      "tar": "$tar"
     }
-  },
-  "bundleDependencies": [
-    "e2b"
-  ]
+  }
 }

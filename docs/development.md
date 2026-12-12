@@ -163,7 +163,7 @@ Before a release, follow the additional audit, version, changelog, and package-c
 
 ## Dashboard development dependency audit
 
-Run `npm audit` in `apps/web` after `npm ci` to include the tools that build and serve the dashboard during development. The [release audit](releasing.md#release-checklist) checks production dependencies in both packages. It skips development tools and does not inspect generated bundles.
+Run `npm audit` in `apps/web` after `npm ci` to include the tools that build and serve the dashboard during development. The [release audit](releasing.md#release-checklist) covers dashboard production dependencies and the full Agent Manager dependency tree, including the E2B SDK copied during the build.
 
 The December 2026 refresh cleared 19 development findings (1 critical, 10 high, 8 moderate). npm counts affected parents as well as vulnerable packages. The earlier [braces advisory](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) was withdrawn in October.
 

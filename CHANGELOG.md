@@ -6,6 +6,10 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix npm 12 upgrades from a cached Code Factory installation that failed with `EALLOWREMOTE` while fetching `yallist`.
+
 ## [0.2.18] - 2026-12-12
 
 ### Added

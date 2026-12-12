@@ -33,7 +33,7 @@ Review these settings before each release and whenever repository or npm ownersh
 3. The current workflow reads a granular npm publish token from the GitHub Actions repository secret `NPM_TOKEN`. Prefer configuring npm trusted publishing for `luohaha/code-factory` and the exact workflow filename `release.yml`; after the workflow is updated and a release succeeds with trusted publishing, remove the long-lived token from the workflow and repository secrets.
 4. Protect the GitHub repository and the npm account appropriately: require review and the `CI / verify` check on `main`, enable npm two-factor authentication, and limit who can create release tags or change Actions secrets.
 5. Review the security model and public documentation. Remove private data from Git history and package contents before making the repository or package public. The repository and npm package are licensed under Apache-2.0; review bundled third-party attribution and `NOTICE` obligations before distribution.
-6. Resolve all high-severity production dependency findings. The release workflow runs `npm audit --omit=dev --audit-level=high` for both packages and will block publication while such findings remain.
+6. Resolve all high-severity findings from `release:audit`. The workflow audits Agent Manager including its build dependencies, which supply the E2B SDK, and the dashboard's production dependencies.
 
 ## Release checklist
 
@@ -50,7 +50,7 @@ Review these settings before each release and whenever repository or npm ownersh
 
    `release:audit` blocks high-severity production dependency findings. `release:check` verifies synchronized versions and Apache-2.0 license files, runs backend tests and type checking, builds a tarball, installs it in a disposable Git workspace, and checks that `GET /api/health` reports the release version and `GET /` serves HTML. The tag workflow runs this check before publishing. `prepublishOnly` and `prepack` also enforce the core build and test checks when publishing.
 
-   The tarball smoke also checks the installed E2B dependency versions and behavior, then audits that installation at the moderate threshold. E2B's resolved subtree is bundled to preserve scoped security overrides for consumers; see the [E2B dependency remediation](e2b-dependency-audit.md) for compatibility risks and the condition for removing this temporary bundle.
+   The tarball smoke also checks the installed E2B dependency versions and behavior, then audits that installation at the moderate threshold. CI verifies an in-place upgrade from 0.2.17 with npm 12. To repeat it on Node 22.23.2, run `npx --yes --package npm@12.2.3 -- node scripts/smoke-package-install.mjs --upgrade` from `packages/agent-manager`. See the [E2B dependency remediation](e2b-dependency-audit.md) for the SDK packaging and compatibility checks.
 
 4. Merge the release preparation pull request. From the resulting `main` commit, create and push the signed or annotated tag:
 

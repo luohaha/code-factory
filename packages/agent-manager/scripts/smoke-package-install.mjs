@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-const temporaryRoot = mkdtempSync(join(tmpdir(), 'code-factory-package-smoke-'));
+const temporaryRoot = mkdtempSync(join(realpathSync(tmpdir()), 'code-factory-package-smoke-'));
 const installRoot = join(temporaryRoot, 'install');
 const workspaceRoot = join(temporaryRoot, 'workspace');
 const tarball = join(temporaryRoot, `luoyixin-code-factory-${version}.tgz`);
@@ -55,15 +55,21 @@ try {
   run('git', ['init', '--quiet'], workspaceRoot);
   run('npm', ['pack', '--pack-destination', temporaryRoot], packageRoot);
   assert.ok(existsSync(tarball), `Package tarball is missing: ${tarball}`);
-  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', installRoot, tarball], temporaryRoot);
+  const install = ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', installRoot];
+  if (process.argv.includes('--upgrade')) {
+    // Reuse the old lockfile and node_modules as npx does for an unversioned
+    // package. A fresh install misses npm 12 re-resolving E2B's old tar range.
+    install.push('--allow-remote=none');
+    run('npm', [...install, '@luoyixin/code-factory@0.2.17'], temporaryRoot);
+  }
+  run('npm', [...install, tarball], temporaryRoot);
 
   const humanCli = join(installRoot, 'node_modules', '.bin', 'code-factory-human-cli');
   run(humanCli, ['--help'], temporaryRoot);
   assert.ok(existsSync(join(installRoot, 'node_modules', '@luoyixin', 'code-factory',
     'dist', 'skills', 'code-factory-human-cli', 'SKILL.md')), 'Human CLI skill is missing from the package');
 
-  // Dependency overrides only apply at the npm project root. Verify the actual
-  // published tree, so a clean install cannot silently restore vulnerable E2B dependencies.
+  // Check the SDK and its actual runtime dependencies in the consumer tree.
   run(process.execPath, [join(packageRoot, 'scripts', 'check-e2b-dependencies.mjs'),
     join(installRoot, 'node_modules', '@luoyixin', 'code-factory')], temporaryRoot);
   run('npm', ['audit', '--omit=dev', '--audit-level=moderate'], installRoot);
