@@ -28,9 +28,7 @@ Headless agents run with your permissions. Use trusted repositories and restrict
 
 ## How It Works
 
-Each requirement has a persistent agent session. Humans can steer the agent, request PR reviews, and confirm completion. With Claude Code 2.1.239 or later, replies can steer the same Run while background tasks continue after a turn result, including when a completion notification starts the next task. On-demand reviewers use the requirement's workspace. All three agent providers support local workspaces, and Native Agent also supports E2B sandboxes.
-
-RD agents can message other requirements by ID. Sending to a completed or cancelled requirement returns a delivery error.
+Each requirement has its own persistent agent session. You can steer the agent as it works, request a PR review, and confirm completion. Agents can also coordinate across requirements.
 
 <p align="center">
   <img src="docs/assets/brand/code-factory-overview.png" alt="Humans and agents access Agent Manager through the Web dashboard or human CLI to work with persistent RD sessions, local or E2B workspaces, GitHub pull requests, and on-demand Reviewers." />
