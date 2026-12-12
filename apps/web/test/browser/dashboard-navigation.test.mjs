@@ -34,6 +34,8 @@ for (const [locale, width] of [['zh-CN', 320], ['en', 1280]]) {
     const data = detailFixture();
     const zh = locale === 'zh-CN';
     const requests = [];
+    let usedPercent = 35;
+    let extraTokens = 0;
     await context.addInitScript(() => {
       window.EventSource = class extends EventTarget {
         constructor() {
@@ -48,15 +50,15 @@ for (const [locale, width] of [['zh-CN', 320], ['en', 1280]]) {
       if (!pathname.startsWith('/api/usage/')) return route.fulfill({ json: data.reply(pathname) });
       requests.push(pathname);
       if (pathname.startsWith('/api/usage/quotas')) {
-        const refreshed = route.request().method() === 'POST' && pathname.endsWith('/refresh');
+        if (route.request().method() === 'POST' && pathname.endsWith('/refresh')) usedPercent++;
         return route.fulfill({ json: { providers: [
           { provider: 'codex', refreshedAt: new Date().toISOString(), status: 'available',
-            windows: [{ minutes: 10080, usedPercent: refreshed ? 36 : 35, resetsAt: new Date(Date.now() + 3600000).toISOString() }] },
+            windows: [{ minutes: 10080, usedPercent, resetsAt: new Date(Date.now() + 3600000).toISOString() }] },
           { provider: 'claude-code', refreshedAt: null, status: 'unavailable', windows: [] },
         ] } });
       }
       const days = Number(searchParams.get('days'));
-      const input = searchParams.get('provider') === 'codex' ? 300 : 500;
+      const input = (searchParams.get('provider') === 'codex' ? 300 : 500) + extraTokens;
       const total = { recorded: 1, runs: 2, input, output: days, cached: 80 };
       const empty = { recorded: 0, runs: 0, input: 0, output: 0, cached: 0 };
       return route.fulfill({ json: {
@@ -90,6 +92,14 @@ for (const [locale, width] of [['zh-CN', 320], ['en', 1280]]) {
     await page.getByRole('table').getByText(zh ? '审查 Agent' : 'Reviewer').waitFor();
     await button(zh ? '刷新额度' : 'Refresh quotas').click();
     await page.getByText('36%', { exact: true }).waitFor();
+    extraTokens = 10;
+    const beforeRefresh = requests.length;
+    await button(zh ? '刷新' : 'Refresh').click();
+    await page.getByRole('table').getByText('340').waitFor({ timeout: 5_000 });
+    await page.getByText('37%', { exact: true }).waitFor();
+    await page.getByRole('table').getByText(zh ? '审查 Agent' : 'Reviewer').waitFor();
+    assert.deepEqual(requests.slice(beforeRefresh).sort((a, b) => a.localeCompare(b)),
+      ['/api/usage/quotas/refresh', '/api/usage/statistics']);
     await button(zh ? '按需求' : 'By requirement').click();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await button(data.requirement.title).click();

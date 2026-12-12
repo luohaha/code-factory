@@ -2690,6 +2690,7 @@ function Dashboard() {
   const { locale, setLocale, t } = useI18n();
   const { theme, setTheme } = useTheme();
   const [view, setView] = useState<DashboardView>('requirements');
+  const [usageRefresh, setUsageRefresh] = useState(0);
   const [apiUrl, setApiUrl] = useState(DEFAULT_AGENT_MANAGER_URL);
   const [apiUrlReady, setApiUrlReady] = useState(false);
   const [connection, setConnection] = useState<ConnectionState>('connecting');
@@ -3860,7 +3861,12 @@ function Dashboard() {
             <Button variant="outline" size="sm" className="max-[390px]:size-8 max-[390px]:px-0" aria-label={t('Switch language')} onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}>
               <Languages data-icon="inline-start" /><span className="max-[390px]:hidden">{locale === 'en' ? '中文' : t('English')}</span>
             </Button>
-            <Button variant="outline" size="icon" aria-label={t('Refresh')} disabled={loading} onClick={() => void reload(true)}><RefreshCw className={loading ? 'animate-spin' : ''} /></Button>
+            <Button variant="outline" size="icon" aria-label={t('Refresh')} disabled={loading} onClick={() => {
+              if (view === 'usage') setUsageRefresh((n) => n + 1);
+              void reload(true);
+            }}>
+              <RefreshCw className={loading ? 'animate-spin' : ''} />
+            </Button>
             {!standaloneId ? <ManagerConfigurationDialog
               client={client}
               configuration={configuration}
@@ -3952,7 +3958,7 @@ function Dashboard() {
 
       {!standaloneId && view === 'usage' ? (
         <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">{t('Loading…')}</div>}>
-          <UsageDashboard key={apiUrl} client={client} onOpenRequirement={openRequirementDetail} />
+          <UsageDashboard key={apiUrl} client={client} refreshKey={usageRefresh} onOpenRequirement={openRequirementDetail} />
         </Suspense>
       ) : !standaloneId ? <>
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-4 py-2.5 lg:px-6">

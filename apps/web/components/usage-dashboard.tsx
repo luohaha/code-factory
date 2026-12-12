@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Asterisk, RefreshCw, SquareTerminal } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts';
 
@@ -17,11 +17,12 @@ const agents = { codex: 'Codex', 'claude-code': 'Claude Code' };
 const dimensions = { requirements: 'By requirement', models: 'By model', roles: 'By role' } as const;
 type Dimension = keyof typeof dimensions;
 
-function useUsageData<T>(load: (refresh: boolean) => Promise<T>, interval: number) {
+function useUsageData<T>(load: (refresh: boolean) => Promise<T>, interval: number, refreshKey: number) {
   const [data, setData] = useState<T>();
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
+  const lastRefreshKey = useRef(refreshKey);
 
   useEffect(() => {
     let active = true;
@@ -43,7 +44,8 @@ function useUsageData<T>(load: (refresh: boolean) => Promise<T>, interval: numbe
         if (active) setLoading(false);
       }
     }
-    void update(refresh > 0);
+    void update(refresh > 0 || refreshKey !== lastRefreshKey.current);
+    lastRefreshKey.current = refreshKey;
     const timer = window.setInterval(() => { if (!document.hidden) void update(false); }, interval);
     const onVisible = () => { if (!document.hidden) void update(false); };
     document.addEventListener('visibilitychange', onVisible);
@@ -52,7 +54,7 @@ function useUsageData<T>(load: (refresh: boolean) => Promise<T>, interval: numbe
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [load, refresh, interval]);
+  }, [load, refresh, refreshKey, interval]);
 
   return { data, failed, loading, reload: () => setRefresh((n) => n + 1) };
 }
@@ -244,13 +246,14 @@ function Ranking({ stats, onOpenRequirement, dimension, setDimension }: {
   );
 }
 
-function Statistics({ client, days, provider, onOpenRequirement }: {
+function Statistics({ client, days, provider, refreshKey, onOpenRequirement }: {
+  refreshKey: number;
   client: AgentManagerClient; days: 7 | 30; provider: UsageProvider | 'all'; onOpenRequirement: (id: string) => void;
 }) {
   const { locale, t } = useI18n();
   const [dimension, setDimension] = useState<Dimension>('requirements');
   const load = useCallback(async () => ({ days, provider, stats: await client.usageStatistics(days, provider) }), [client, days, provider]);
-  const { data, failed, reload } = useUsageData(load, 30_000);
+  const { data, failed, reload } = useUsageData(load, 30_000, refreshKey);
   const stats = data?.days === days && data.provider === provider ? data.stats : undefined;
   const total = stats?.total;
   return (
@@ -286,14 +289,14 @@ function Statistics({ client, days, provider, onOpenRequirement }: {
   );
 }
 
-export default function UsageDashboard({ client, onOpenRequirement }: {
-  client: AgentManagerClient; onOpenRequirement: (id: string) => void;
+export default function UsageDashboard({ client, refreshKey, onOpenRequirement }: {
+  client: AgentManagerClient; refreshKey: number; onOpenRequirement: (id: string) => void;
 }) {
   const { t } = useI18n();
   const [provider, setProvider] = useState<UsageProvider | 'all'>('all');
   const [days, setDays] = useState<7 | 30>(7);
   const load = useCallback((refresh: boolean) => client.usageQuotas(refresh), [client]);
-  const { data, loading, failed, reload } = useUsageData(load, 65_000);
+  const { data, loading, failed, reload } = useUsageData(load, 65_000, refreshKey);
   return (
     <div className="mx-auto max-w-6xl space-y-7 px-4 pt-5 pb-16 lg:px-6">
       <section aria-labelledby="usage-quotas">
@@ -327,7 +330,7 @@ export default function UsageDashboard({ client, onOpenRequirement }: {
             </NativeSelect>
           </div>
         </div>
-        <Statistics client={client} provider={provider} days={days} onOpenRequirement={onOpenRequirement} />
+        <Statistics client={client} provider={provider} days={days} refreshKey={refreshKey} onOpenRequirement={onOpenRequirement} />
       </section>
     </div>
   );
