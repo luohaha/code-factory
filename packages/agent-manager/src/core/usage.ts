@@ -19,12 +19,22 @@ function delta(current: ModelTokens, before?: ModelTokens): ModelTokens | null {
   return { model: current.model, input, output, cached: cached !== null && cached >= 0 && cached <= input ? cached : null };
 }
 
+function snapshotIncrements(provider: AgentRun['provider'], snapshot: ModelTokens[] | undefined, baseline: ModelTokens[] | null) {
+  if (!snapshot || !baseline) return;
+  // Codex has one thread-wide counter. Claude tracks each model separately.
+  const changes = snapshot.map((item) => delta(item,
+    provider === 'codex' ? baseline[0] : baseline.find((old) => old.model === item.model)));
+  if (changes.every((item) => item !== null)) {
+    return changes.filter((item) => !baseline.length || item.input + item.output > 0);
+  }
+}
+
 /** One collector per Run. Usage is independent of successful message delivery. */
 export function runUsageRecorder(store: AgentManagerStore, run: AgentRun, resumeId: string | null) {
   const totals = new Map<string | null, ModelTokens>();
   const seen = new Set<string>();
-  let initial: ModelTokens[] | 'process' | null =
-    resumeId && run.provider !== 'native-agent' ? store.previousUsageSnapshot(run.id, resumeId) : [];
+  const saved = resumeId && run.provider !== 'native-agent' ? store.previousUsageSnapshot(run.id, resumeId) : [];
+  let initial: ModelTokens[] | 'process' | null = saved;
   let previous: ModelTokens[] | null | undefined;
   return (report: NormalizedAgentEvent['usage']) => {
     if (!report || (report.id && seen.has(report.id))) return;
@@ -35,14 +45,9 @@ export function runUsageRecorder(store: AgentManagerStore, run: AgentRun, resume
     }
     if (report.id) seen.add(report.id);
     const { snapshot, turn } = report;
-    // Codex has one thread-wide counter even if the selected model changes.
-    // Claude's modelUsage has separate counters, including subagents.
     const baseline = previous !== undefined ? previous : initial === 'process' ? [] : initial;
-    const changes = snapshot && baseline ? snapshot.map((item) => delta(item,
-      run.provider === 'codex' ? baseline[0] : baseline.find((old) => old.model === item.model))) : null;
-    const increments = changes && changes.every((item) => item !== null)
-      ? changes.filter((item) => !baseline?.length || item.input + item.output > 0)
-      : turn ? [turn] : [];
+    // Session totals can include external turns. Prefer the CLI's per-result counts.
+    const increments = report.increments ?? snapshotIncrements(run.provider, snapshot, baseline) ?? (turn ? [turn] : []);
     for (const item of increments) {
       const model = item.model ?? run.model;
       const current = totals.get(model);
@@ -50,8 +55,8 @@ export function runUsageRecorder(store: AgentManagerStore, run: AgentRun, resume
       else totals.set(model, { ...item, model });
     }
     previous = snapshot ?? null;
-    // A future CLI upgrade cannot restore counters that the old process never persisted.
-    store.saveRunUsage(run.id, { tokens: [...totals.values()], snapshot: initial === 'process' ? [] : previous });
+    // A process-local CLI leaves a previous version's persisted session counters intact.
+    store.saveRunUsage(run.id, { tokens: [...totals.values()], snapshot: initial === 'process' ? saved : previous });
   };
 }
 

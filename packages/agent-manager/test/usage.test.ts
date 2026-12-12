@@ -157,6 +157,26 @@ test('retained cancelled work still counts, hides its title and expires with its
   } finally { store.close(); }
 });
 
+function claudeUsageFixture() {
+  const store = new SqliteAgentManagerStore(':memory:');
+  const adapter = new ClaudeCodeAdapter();
+  store.createRequirement({ requirementId: 'req', sessionId: 'session', provider: 'claude-code', title: 'Count', description: '', now: at(0) });
+  let resumeId: string | null = null;
+  function invoke(id: string, version: string, results: Record<string, unknown>[]) {
+    const { run } = store.beginRun({ runId: id, requirementId: 'req', provider: 'claude-code', role: 'rd', taskSummary: '', now: at(0) });
+    const record = runUsageRecorder(store, run, resumeId);
+    for (const result of results) {
+      record(adapter.parseLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'thread', claude_code_version: version }))!.usage);
+      record(adapter.parseLine(JSON.stringify({ type: 'result', ...result }))!.usage);
+    }
+    store.finishRdRun(id, outcome, at(0));
+    resumeId = outcome.nativeSessionId;
+  }
+  return { store, invoke, stats: () => usageStatistics(store, 7, undefined, now) };
+}
+
+const tokens = (n: number) => ({ inputTokens: 100 * n, outputTokens: 10 * n, cacheReadInputTokens: 0 });
+
 for (const [first, second, restored] of [
   ['2.1.150', '2.1.150', 0],
   ['2.1.276', '2.1.276', 0],
@@ -167,28 +187,62 @@ for (const [first, second, restored] of [
   ['unknown', 'unknown', 1],
 ] as const) {
   test(`Claude counts each turn once when resuming ${first} with ${second}`, () => {
-    const store = new SqliteAgentManagerStore(':memory:');
+    const { store, invoke, stats } = claudeUsageFixture();
     try {
-      store.createRequirement({ requirementId: 'req', sessionId: 'session', provider: 'claude-code', title: 'Count', description: '', now: at(0) });
-      const adapter = new ClaudeCodeAdapter();
-      const invoke = (id: string, version: string, resumeId: string | null, reports: number[]) => {
-        const { run } = store.beginRun({ runId: id, requirementId: 'req', provider: 'claude-code', role: 'rd', taskSummary: '', now: at(0) });
-        const record = runUsageRecorder(store, run, resumeId);
-        for (const n of reports) {
-          record(adapter.parseLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'thread', claude_code_version: version }))!.usage);
-          record(adapter.parseLine(JSON.stringify({ type: 'result', modelUsage: {
-            opus: { inputTokens: 100 * n, outputTokens: 10 * n },
-          } }))!.usage);
-        }
-        store.finishRdRun(id, outcome, at(0));
-      };
-      invoke('first', first, null, [1]);
-      invoke('second', second, 'thread', [restored + 1, restored + 2]);
-      assert.deepEqual(usageStatistics(store, 7, undefined, now).total,
-        { runs: 2, recorded: 2, input: 300, output: 30, cached: null });
+      const result = (n: number) => ({ modelUsage: { opus: { inputTokens: 100 * n, outputTokens: 10 * n } } });
+      invoke('first', first, [result(1)]);
+      invoke('second', second, [result(restored + 1), result(restored + 2)]);
+      assert.deepEqual(stats().total, { runs: 2, recorded: 2, input: 300, output: 30, cached: null });
     } finally { store.close(); }
   });
 }
+
+for (const externalModel of ['haiku', 'sonnet']) {
+  test(`Claude excludes external ${externalModel} usage from resumed totals and rankings`, () => {
+    const { store, invoke, stats } = claudeUsageFixture();
+    try {
+      invoke('first', '2.1.333', [{ modelUsage: { sonnet: tokens(1) } }]);
+      const snapshot = externalModel === 'haiku' ? { sonnet: tokens(4), haiku: tokens(2) } : { sonnet: tokens(6) };
+      const result = { uuid: 'resume', modelUsage: snapshot, model_usage_since_last_result: { sonnet: tokens(3) } };
+      invoke('resumed', '2.1.333', [result, result]);
+      assert.deepEqual(stats().total, { runs: 2, recorded: 2, input: 400, output: 40, cached: 0 });
+      assert.deepEqual(stats().models.map((model) => model.label), ['sonnet']);
+      // A subsequent cumulative-only report must still subtract the full session snapshot.
+      invoke('next', '2.1.333', [{ modelUsage: { ...snapshot, sonnet: tokens(externalModel === 'haiku' ? 5 : 7) } }]);
+      assert.equal(stats().total.input, 500);
+    } finally { store.close(); }
+  });
+}
+
+for (const hasIncrements of [true, false]) {
+  test(`Claude preserves the resumable baseline across a downgrade with ${hasIncrements ? 'per-result' : 'cumulative'} reporting on upgrade`, () => {
+    const { store, invoke, stats } = claudeUsageFixture();
+    try {
+      invoke('first', '2.1.333', [{ modelUsage: { sonnet: tokens(1) } }]);
+      invoke('legacy', '2.1.150', [{ modelUsage: { sonnet: tokens(2) } }]);
+      invoke('upgraded', '2.1.333', [{
+        modelUsage: { sonnet: tokens(4) },
+        ...(hasIncrements ? { model_usage_since_last_result: { sonnet: tokens(3) } } : {}),
+      }]);
+      assert.deepEqual(stats().total, { runs: 3, recorded: 3, input: 600, output: 60, cached: 0 });
+    } finally { store.close(); }
+  });
+}
+
+test('Claude per-result model counts include subagents and cache, and an empty delta charges nothing', () => {
+  const { store, invoke, stats } = claudeUsageFixture();
+  try {
+    invoke('first', '2.1.333', [
+      { model_usage_since_last_result: {
+        sonnet: { ...tokens(1), cacheReadInputTokens: 8, cacheCreationInputTokens: 2 }, haiku: tokens(2),
+      }, usage: { input_tokens: 1, output_tokens: 1 } },
+      { model_usage_since_last_result: {}, modelUsage: { sonnet: tokens(5) }, usage: { input_tokens: 4, output_tokens: 5 } },
+      { model_usage_since_last_result: { sonnet: tokens(1), invalid: { inputTokens: -1 } }, modelUsage: { sonnet: tokens(7) } },
+    ]);
+    assert.deepEqual(stats().total, { runs: 1, recorded: 1, input: 510, output: 50, cached: 8 });
+    assert.deepEqual(stats().models.map(({ label, input }) => [label, input]), [['sonnet', 310], ['haiku', 200]]);
+  } finally { store.close(); }
+});
 
 test('Claude multi-turn results include subagents once, support per-turn fallback and preserve partial usage on failure', () => {
   const store = new SqliteAgentManagerStore(':memory:');

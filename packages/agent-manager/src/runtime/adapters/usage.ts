@@ -34,12 +34,22 @@ function claudeTokens(value: unknown, model: unknown): ModelTokens | undefined {
   return { model: modelName(model), input: combined, output, cached: read ?? null };
 }
 
+function claudeModelCounts(value: unknown): ModelTokens[] | undefined {
+  const entries = object(value);
+  if (!entries) return;
+  const models = Object.entries(entries).map(([name, usage]) => claudeTokens(usage, name));
+  return models.every((item) => item !== undefined) ? models : undefined;
+}
+
 export function claudeUsage(raw: Record<string, unknown>): NormalizedAgentEvent['usage'] {
-  const models = Object.entries(object(raw.modelUsage) ?? {}).map(([name, value]) => claudeTokens(value, name));
-  const snapshot = models.length && models.every((item) => item !== undefined) ? models : undefined;
+  // An explicit empty increment map means no new tokens, even if session totals are present.
+  const increments = claudeModelCounts(raw.model_usage_since_last_result);
+  const models = claudeModelCounts(raw.modelUsage);
+  const snapshot = models?.length ? models : undefined;
   const turn = claudeTokens(raw.usage, raw.model ?? (snapshot?.length === 1 ? snapshot[0]?.model : null));
-  if (!snapshot && !turn) return;
+  if (!increments && !snapshot && !turn) return;
   return {
+    ...(increments ? { increments } : {}),
     ...(snapshot ? { snapshot } : {}), ...(turn ? { turn } : {}),
     ...(typeof raw.uuid === 'string' && raw.uuid ? { id: raw.uuid } : {}),
   };
