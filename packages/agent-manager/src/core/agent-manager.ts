@@ -1662,25 +1662,31 @@ export class AgentManager extends EventEmitter {
   }
 
   private sendHeadlessSteering(requirement: RequirementWithSession, active: ActiveRdRun): void {
+    while (active.offeredThrough < active.steerThrough) {
+      if (active.controller.signal.aborted || this.#activeRdRuns.get(requirement.id) !== active
+        || active.streamingInputClosed || active.resumeAfterInputClosed || active.checkingHeadlessInput) return;
+      // Separate writes need no separator. Check the next message even before this batch is confirmed.
+      if (!this.submitHeadlessBatch(requirement, active)) return;
+    }
+  }
+
+  private submitHeadlessBatch(requirement: RequirementWithSession, active: ActiveRdRun): boolean {
     const requirementId = requirement.id;
-    if (active.controller.signal.aborted || this.#activeRdRuns.get(requirementId) !== active
-      || active.streamingInputClosed || active.resumeAfterInputClosed || active.checkingHeadlessInput
-      || active.offeredThrough >= active.steerThrough) return;
     if (!active.headlessSteer) {
       this.abortRdRun(requirement, active);
-      return;
+      return false;
     }
 
     let available = MAX_HANDOFF_PENDING_CHARS - active.initialInputChars;
     for (const length of active.unconfirmedSteering.values()) available -= length;
     const messages = this.pendingSteering(requirementId, active, available);
-    if (!messages.length) return;
+    if (!messages.length) return false;
     const text = this.formatRdMessages(messages);
     if (text.length > MAX_HANDOFF_PENDING_CHARS) {
       this.restartIfHeadlessInputOpen(requirement, active);
-      return;
+      return false;
     }
-    if (text.length > available) return; // The next confirmation will retry this message.
+    if (text.length > available) return false; // The next confirmation will retry this message.
 
     const previous = active.offeredThrough;
     active.unconfirmedSteering.set(previous, text.length);
@@ -1707,11 +1713,12 @@ export class AgentManager extends EventEmitter {
       this.logger.error('Headless steering failed', { requirementId, runId: active.runId });
       submission = 'defer';
     }
-    if (submission === 'submitted') return;
+    if (submission === 'submitted') return true;
     active.unconfirmedSteering.delete(previous);
     active.offeredThrough = previous;
     if (submission === 'defer') active.resumeAfterInputClosed = true;
     else this.abortRdRun(requirement, active);
+    return false;
   }
 
   private restartIfHeadlessInputOpen(requirement: RequirementWithSession, active: ActiveRdRun): void {

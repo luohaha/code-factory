@@ -1915,7 +1915,7 @@ test('a human reply automatically cancels and resumes a one-shot RD Agent', asyn
   }
 });
 
-function streamingRun(t: TestContext, initialMessage?: string) {
+function streamingRun(t: TestContext, initialMessage?: string, checkInput?: () => Promise<boolean>) {
   const store = new SqliteAgentManagerStore(':memory:');
   const runner = new InterruptibleRunner();
   const manager = new AgentManager({ workspaceRoot: process.cwd(), store, runner, logger: silentLogger });
@@ -1929,7 +1929,7 @@ function streamingRun(t: TestContext, initialMessage?: string) {
   request.onSteeringReady!(({ text }, confirm) => {
     batches.push({ text, confirm });
     return 'submitted';
-  });
+  }, checkInput);
   const succeeded: RunOutcome = { status: 'succeeded', exitCode: 0, nativeSessionId: 'test-thread', finalMessage: 'done', error: null };
   const reply = (body: string) => manager.postHumanMessage(id, body).message.sequence;
   return { store, runner, manager, id, execution, request, batches, succeeded, reply };
@@ -1967,6 +1967,58 @@ test('a full initial prompt waits for confirmation then drains earlier backlog o
   runner.resolvers[1]!(succeeded);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(manager.getRequirement(id)!.session.pendingMessageCount, 0);
+});
+
+test('queued replies fill the available window with separate writes before either is confirmed', async (t) => {
+  const initial = 'x'.repeat(12_000 - '[Human #1]\n'.length);
+  const { manager, id, execution, request, batches, runner, succeeded, reply } = streamingRun(t, initial);
+  const first = 'a'.repeat(6_000 - '[Human #2]\n'.length);
+  const second = 'b'.repeat(6_000 - '[Human #3]\n'.length);
+  reply(first);
+  reply(second);
+  const last = reply('wait for space');
+  assert.equal(batches.length, 0);
+  request.onInitialInputDelivered!();
+  // A combined batch would need two extra newlines. Two separate writes fit exactly.
+  assert.deepEqual(batches.map(({ text }) => text.length), [6_000, 6_000]);
+  assert.equal(batches[0]!.text, '[Human #2]\n' + first);
+  assert.equal(batches[1]!.text, '[Human #3]\n' + second);
+  batches[1]!.confirm();
+  assert.equal(batches[2]!.text, '[Human #4]\nwait for space');
+  batches[2]!.confirm();
+  assert.equal(manager.listRuns(id)[0]!.inputToSequence, 1);
+  batches[0]!.confirm();
+  assert.equal(manager.listRuns(id)[0]!.inputToSequence, last);
+  assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, 0);
+  runner.resolvers[0]!(succeeded);
+  assert.equal((await execution).session.lastConsumedMessageSequence, last);
+  assert.equal(runner.requests.length, 1);
+});
+
+test('an oversized queued reply probes stdin before the preceding write is confirmed', async (t) => {
+  const initial = 'x'.repeat(12_000 - '[Human #1]\n'.length);
+  let probes = 0;
+  const { manager, id, execution, request, batches, runner, succeeded, reply } = streamingRun(t, initial, async () => {
+    probes++;
+    return true;
+  });
+  reply('a'.repeat(6_000 - '[Human #2]\n'.length));
+  const last = reply('💡'.repeat(5_995)); // 12,001 formatted units
+  assert.equal(probes, 0);
+  request.onInitialInputDelivered!();
+  assert.equal(batches.length, 1);
+  assert.equal(probes, 1);
+  assert.equal((await execution).session.lastConsumedMessageSequence, 0);
+  batches[0]!.confirm();
+  for (let index = 1; index <= 3; index++) {
+    runner.resolvers[index]!(succeeded);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(manager.listRuns(id).reverse().map((run) => [run.status, run.inputFromSequence, run.inputToSequence]),
+    [['cancelled', 1, 1], ['succeeded', 1, 1], ['succeeded', 2, 2], ['succeeded', 3, 3]]);
+  assert.match(runner.requests[3]!.invocation.input, /The complete body of this pending message/);
+  assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, last);
+  assert.equal(manager.listMessages(id).filter((m) => m.author === 'human').length, 3);
 });
 
 test('concurrent confirmations recycle capacity once without crossing a gap, including at Run completion', async (t) => {
