@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,7 +58,7 @@ const codexFixture = String.raw`
       } else if (prompt.includes('COMPLETE_BEFORE_REPLY')) {
         complete();
         setTimeout(() => {}, 400);
-      } else if (resumed && /FAIL_START|\[Human #2\]\nY|MISSING_STEER/.test(prompt)) {
+      } else if (prompt.includes('RETRY_SPAWN') || (resumed && /FAIL_START|\[Human #2\]\nY|MISSING_STEER/.test(prompt))) {
         complete();
       } else if (prompt.includes('LATE_CORRECTION') || prompt.includes('The complete body of this pending message')) complete();
       else item('started', { id: 'tool', type: 'commandExecution', command: 'sleep' });
@@ -219,10 +220,13 @@ const claudeStdinFixture = (closeInput: boolean) => String.raw`
 `;
 
 function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: string,
-  { initialMessage, readyMarker = provider === 'codex' ? 'commandExecution' : 'tool_use', timeoutMs = 3_000, logger = silentLogger }: {
-    initialMessage?: string; readyMarker?: string; timeoutMs?: number; logger?: Logger;
+  { initialMessage, readyMarker = provider === 'codex' ? 'commandExecution' : 'tool_use', timeoutMs = 3_000,
+    logger = silentLogger, failFirstSpawn = false }: {
+    initialMessage?: string; readyMarker?: string; timeoutMs?: number; logger?: Logger; failFirstSpawn?: boolean;
   } = {}) {
   const workspaceRoot = mkdtempSync(join(tmpdir(), 'headless-steer-test-'));
+  // With no native session ID after a failed spawn, the replacement prompt includes Git workspace state.
+  if (failFirstSpawn) execFileSync('git', ['init', '--quiet', workspaceRoot]);
   const runner = new HeadlessProcessRunner();
   const requests: ProcessRunRequest[] = [];
   const manager = new AgentManager({
@@ -231,9 +235,10 @@ function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: stri
       run: (request) => {
         requests.push(request);
         assert.ok(request.streamingInvocation);
+        const command = failFirstSpawn && requests.length === 1 ? join(workspaceRoot, 'missing-cli') : process.execPath;
         return runner.run({
           ...request,
-          streamingInvocation: { ...request.streamingInvocation, command: process.execPath, args: ['-e', script] },
+          streamingInvocation: { ...request.streamingInvocation, command, args: ['-e', script] },
         });
       },
     },
@@ -262,6 +267,34 @@ function waitForConsumption(manager: AgentManager, requirementId: string, sequen
       resolve();
     };
     manager.on('event', onEvent);
+  });
+}
+
+for (const stop of [false, true]) {
+  test(`Codex spawn failure ${stop ? 'honors Stop' : 'retries a reply waiting for capacity'}`, { timeout: 8_000 }, async (t) => {
+    const initialMessage = 'RETRY_SPAWN'.padEnd(12_000 - '[Human #1]\n'.length, 'x');
+    const { manager, requirement: { id }, requests, execution } = fixture(t, 'codex', codexFixture, {
+      initialMessage, failFirstSpawn: true,
+    });
+    const reply = manager.postHumanMessage(id, 'Y').message;
+    if (stop) manager.interruptRdRun(id, 'stop');
+    const settled = await execution;
+    assert.equal(settled.session.lastConsumedMessageSequence, 0);
+    assert.equal(settled.session.pendingMessageCount, 2);
+    assert.equal(settled.session.autoResumePaused, stop);
+    if (stop) {
+      assert.deepEqual(manager.listRuns(id).map((run) => run.status), ['cancelled']);
+      assert.equal(requests.length, 1);
+      return;
+    }
+    assert.match(settled.session.lastError ?? '', /ENOENT/);
+    assert.equal(requests.length, 2);
+    await waitForConsumption(manager, id, reply.sequence);
+    assert.deepEqual(manager.listRuns(id).reverse().map((run) => [run.status, run.inputFromSequence, run.inputToSequence]),
+      [['failed', 1, 1], ['succeeded', 1, 1], ['succeeded', 2, 2]]);
+    assert.ok(requests[1]!.invocation.input.includes(initialMessage));
+    assert.match(requests[2]!.invocation.input, /\[Human #2\]\nY/);
+    assert.deepEqual(manager.listMessages(id).filter((m) => m.author === 'human').map((m) => m.sequence), [1, 2]);
   });
 }
 

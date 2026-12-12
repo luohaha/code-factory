@@ -350,6 +350,8 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
       child.once('error', (error) => {
         if (settled) return;
         settled = true;
+        // A failed spawn can close stdin after the Run settles and Manager decides whether to retry.
+        notifyStreamingInputClosed('failed');
         cleanup();
         if (termination === 'cancelled') {
           resolve({ status: 'cancelled', exitCode: null, nativeSessionId, finalMessage, error: 'Agent Run interrupted by human' });
