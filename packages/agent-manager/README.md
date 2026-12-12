@@ -4,7 +4,7 @@ Code Factory is a local control plane for requirement-driven development with Co
 
 ## Run
 
-Prerequisites are Node.js 22.13 or newer, an authenticated `codex` or `claude` CLI, and an authenticated GitHub CLI.
+Prerequisites are Node.js 22.19 or newer, an authenticated `codex` or `claude` CLI, and an authenticated GitHub CLI.
 
 ```bash
 cd /path/to/the/repository/to-manage
@@ -12,6 +12,8 @@ npx --package @luoyixin/code-factory code-factory-agent-manager start --open
 ```
 
 The startup directory becomes the managed workspace. The dashboard listens on `http://127.0.0.1:4310` by default.
+
+Version 0.2.19 fixes the npm 12 `EALLOWREMOTE` error when fetching `yallist` during an upgrade. If npx has cached 0.2.17 or 0.2.18, you can reuse that cache and keep `allow-remote=none`.
 
 ```bash
 npx --package @luoyixin/code-factory code-factory-agent-manager --version
