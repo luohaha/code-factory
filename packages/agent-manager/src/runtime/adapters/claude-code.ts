@@ -135,6 +135,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         let canRefreshTasks = false;
         let taskRefresh: { id: string; acknowledged: boolean } | undefined;
         let sessionBusy = false;
+        let awaitingNotificationTurn = false;
         let followUpExpired = false;
         let waitingForIdleGrace = false;
         let timer: NodeJS.Timeout | undefined;
@@ -182,8 +183,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             resetCloseCheck();
           } else if (waitingForIdleGrace) {
             return;
-          } else if (pending.size > 0 && !followUpExpired) {
+          } else if ((pending.size > 0 || awaitingNotificationTurn) && !followUpExpired) {
             armTimer(FOLLOW_UP_START_TIMEOUT_MS, () => {
+              awaitingNotificationTurn = false;
               followUpExpired = true;
               checkForClose();
             });
@@ -202,6 +204,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           }
         };
         const followUpStarted = () => {
+          awaitingNotificationTurn = false;
           betweenTurns = false;
           checkForClose();
         };
@@ -249,7 +252,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
               sessionBusy = raw.state !== 'idle';
               checkForClose();
             }
-            if (raw.type === 'system' && raw.subtype === 'task_notification') {
+            if (raw.type === 'system' && raw.subtype === 'task_notification' && betweenTurns
+              && raw.ambient !== true && raw.skip_transcript !== true) {
+              // A completed task can report its notification before leaving the task list.
+              // The CLI may still report idle until it starts the notification turn.
+              awaitingNotificationTurn = true;
               resetCloseCheck();
               checkForClose();
             }
@@ -269,6 +276,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
               if (raw.type === 'assistant' && raw.parent_tool_use_id == null) followUpStarted();
               io.emit(event);
               return;
+            }
+            if (awaitingNotificationTurn) {
+              awaitingNotificationTurn = false;
+              resetCloseCheck();
             }
             const answered = Array.isArray(raw.user_message_uuids) ? raw.user_message_uuids
               : typeof raw.user_message_uuid === 'string' ? [raw.user_message_uuid] : undefined;

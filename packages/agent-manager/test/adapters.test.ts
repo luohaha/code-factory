@@ -169,13 +169,16 @@ for (const notificationTiming of ['before the drain', 'after the refresh'] as co
     result(writes[0]!.uuid);
     if (notificationTiming === 'before the drain') receive(notification);
     tasks([]);
-    acknowledgeRefresh();
-    tasks([]);
-    t.mock.timers.tick(490);
     if (notificationTiming === 'after the refresh') {
+      acknowledgeRefresh();
+      tasks([]);
+      t.mock.timers.tick(490);
       receive(notification);
-      t.mock.timers.tick(20);
     }
+    // The CLI can still answer a refresh with an empty list before starting the turn.
+    if (writes.at(-1)?.type === 'control_request') acknowledgeRefresh();
+    tasks([]);
+    t.mock.timers.tick(1_500);
     assert.deepEqual(closeReasons, []);
     receive({ type: 'system', subtype: 'session_state_changed', state: 'running' });
     const first = steer('during the notification');
@@ -196,6 +199,37 @@ for (const notificationTiming of ['before the drain', 'after the refresh'] as co
   });
 }
 
+test('Claude bounds the wait for a task notification that never starts a turn', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+  tasks(['build']);
+  result(writes[0]!.uuid);
+  receive({ type: 'system', subtype: 'task_notification', task_id: 'build', status: 'completed' });
+  tasks([]);
+  t.mock.timers.tick(9_999);
+  assert.deepEqual(closeReasons, []);
+  assert.equal(writes.length, 1);
+  t.mock.timers.tick(1);
+  acknowledgeRefresh();
+  tasks([]);
+  t.mock.timers.tick(500);
+  assert.deepEqual(closeReasons, ['tasks_drained']);
+});
+
+test('Claude settles a notification result even if no turn start was visible', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
+  tasks(['build']);
+  result(writes[0]!.uuid);
+  receive({ type: 'system', subtype: 'task_notification', task_id: 'build', status: 'failed' });
+  tasks([]);
+  receive({ type: 'result', subtype: 'success', origin: { kind: 'task-notification' } });
+  acknowledgeRefresh();
+  tasks([]);
+  t.mock.timers.tick(500);
+  assert.deepEqual(closeReasons, ['tasks_drained']);
+});
+
 test('Claude closes after a confirmed empty snapshot stays idle through the grace period', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { protocol, receive, writes, tasks, acknowledgeRefresh, result, closeReasons } = claudeTaskRefreshFixture();
@@ -205,6 +239,7 @@ test('Claude closes after a confirmed empty snapshot stays idle through the grac
   acknowledgeRefresh();
   tasks([]);
   t.mock.timers.tick(499);
+  receive({ type: 'system', subtype: 'task_notification', task_id: 'watcher', status: 'completed', ambient: true });
   receive({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
   tasks([]);
   assert.deepEqual(closeReasons, []);
