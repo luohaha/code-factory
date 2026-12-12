@@ -6,6 +6,18 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-12
+
+### Added
+
+- Check Codex and Claude Code subscription limits and reset times in the Usage dashboard. Compare token usage over the last 7 or 30 days by Requirement, model, or role. Recording starts with this upgrade.
+
+### Fixed
+
+- Send queued replies in order as earlier input is confirmed, so more replies can reach the same Run without interrupting it.
+- Retry pending replies when the headless CLI fails to start or Codex cannot accept steering.
+- Keep Claude Code open for replies while it picks up a background task notification, even after the task list clears.
+
 ## [0.2.17] - 2026-12-02
 
 ### Changed
