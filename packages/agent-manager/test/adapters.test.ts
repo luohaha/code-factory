@@ -9,6 +9,7 @@ function protocolFixture(invocation: StreamingAgentInvocation) {
   const writes: Record<string, unknown>[] = [];
   const events: NormalizedAgentEvent[] = [];
   const failures: string[] = [];
+  const inputEvents: string[] = [];
   let unsupported = false;
   const closeReasons: (ProtocolInputCloseReason | undefined)[] = [];
   const protocol = invocation.connect({
@@ -18,13 +19,15 @@ function protocolFixture(invocation: StreamingAgentInvocation) {
       return true;
     },
     emit: (event) => { events.push(event); },
+    initialInputDelivered: () => { inputEvents.push('initial'); },
+    steeringFailed: () => { inputEvents.push('failed'); },
     endInput: (reason) => { closeReasons.push(reason); },
     complete: () => {},
     fail: (message) => { failures.push(message); },
     unsupported: () => { unsupported = true; },
   });
   protocol.start();
-  return { protocol, writes, events, failures, closeReasons, unsupported: () => unsupported, closed: () => closeReasons.length > 0,
+  return { protocol, writes, events, failures, inputEvents, closeReasons, unsupported: () => unsupported, closed: () => closeReasons.length > 0,
     receive: (message: Record<string, unknown>) => protocol.receive(JSON.stringify(message)) };
 }
 
@@ -79,7 +82,7 @@ test('Codex reports bounded startup categories without echoing raw provider erro
 test('Codex sends startup replies in order when the turn notification precedes the response', () => {
   const adapter = new CodexAdapter();
   const input = { prompt: 'start', nativeSessionId: null };
-  const { protocol, receive, writes } = protocolFixture(adapter.buildStreamingRdInvocation(adapter.buildRdInvocation(input), input, '/workspace'));
+  const { protocol, receive, writes, inputEvents } = protocolFixture(adapter.buildStreamingRdInvocation(adapter.buildRdInvocation(input), input, '/workspace'));
   receive({ id: writes[0]!.id, result: {} });
   receive({ id: writes.at(-1)!.id, result: { thread: { id: 'thread' } } });
   const startTurn = writes.at(-1)!;
@@ -91,6 +94,9 @@ test('Codex sends startup replies in order when the turn notification precedes t
   const steers = writes.filter((frame) => frame.method === 'turn/steer')
     .map((frame) => (frame.params as { input: Array<{ text: string }> }).input[0]?.text);
   assert.deepEqual(steers, ['first', 'second']);
+  assert.deepEqual(inputEvents, ['initial']);
+  receive({ id: writes.at(-1)!.id, error: { code: -32602, message: 'No active turn' } });
+  assert.deepEqual(inputEvents, ['initial', 'failed']);
 });
 
 test('Claude closes stdin after a bounded wait if an unanswered reply never starts another turn', (t) => {

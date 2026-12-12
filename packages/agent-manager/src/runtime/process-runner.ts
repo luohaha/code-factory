@@ -22,6 +22,7 @@ export interface ProcessRunRequest {
   onOutput?: (line: string) => void;
   onEvent?: (event: NormalizedAgentEvent) => void;
   onSteeringReady?: (send: SendSteering, checkInput?: () => Promise<boolean>) => void;
+  onInitialInputDelivered?: () => void;
   onStreamingInputClosed?: (reason?: StreamingInputCloseReason) => void;
   onStreamingWriteFailed?: () => void;
   onStreamingFallback?: () => void;
@@ -282,6 +283,8 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
           return true;
         },
         emit: emitEvent,
+        initialInputDelivered: () => request.onInitialInputDelivered?.(),
+        steeringFailed: () => request.onStreamingWriteFailed?.(),
         endInput: (reason) => {
           notifyStreamingInputClosed(reason ?? 'protocol_end');
           if (child.stdin.writable) child.stdin.end();

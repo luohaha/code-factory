@@ -835,11 +835,11 @@ export class SqliteAgentManagerStore implements AgentManagerStore {
     }));
   }
 
-  listPendingRdMessages(requirementId: string): RequirementMessage[] {
+  listPendingRdMessages(requirementId: string, afterSequence = 0): RequirementMessage[] {
     const bundle = this.requireBundle(requirementId);
     return this.messagesFromRows(this.#db.prepare(`SELECT * FROM requirement_messages
       WHERE requirement_id = ? AND deliver_to_rd = 1 AND sequence > ? ORDER BY sequence ASC`)
-      .all(requirementId, bundle.session.lastConsumedMessageSequence) as Row[]);
+      .all(requirementId, Math.max(afterSequence, bundle.session.lastConsumedMessageSequence)) as Row[]);
   }
 
   createAgentTimer(input: CreateAgentTimerRecord): AgentTimer {

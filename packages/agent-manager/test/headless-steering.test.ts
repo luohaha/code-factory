@@ -239,7 +239,9 @@ function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: stri
 }
 
 test('Codex automatically steers attachment-only and repeated replies into one RD Run', { timeout: 8_000 }, async (t) => {
-  const { manager, requirement, ready, execution, requests } = fixture(t, 'codex', codexFixture);
+  const { manager, requirement, ready, execution, requests } = fixture(t, 'codex', codexFixture, {
+    initialMessage: 'x'.repeat(11_989),
+  });
   await ready;
   const image = manager.uploadMessageAttachment(requirement.id, {
     fileName: 'sample.png', mediaType: 'image/png',
@@ -300,7 +302,7 @@ for (const provider of ['codex', 'claude-code'] as const) {
   });
 }
 
-test('Claude steers during a result-first background task and resumes ordered replies after EOF', { timeout: 8_000 }, async (t) => {
+test('Claude recycles initial and Steering input during a background task and resumes ordered replies after EOF', { timeout: 8_000 }, async (t) => {
   const script = String.raw`
     const assert = require('node:assert/strict');
     const { createInterface } = require('node:readline');
@@ -319,9 +321,12 @@ test('Claude steers during a result-first background task and resumes ordered re
         snapshot();
       } else if (frame.message.content.includes('LIVE_REPLY')) {
         assert.ok(tasks.length);
+        assert.ok(frame.message.content.length <= 12000);
         result(frame.uuid);
-        tasks = [];
-        snapshot();
+        if (frame.message.content.includes('LIVE_REPLY_TWO')) {
+          tasks = [];
+          snapshot();
+        }
       } else {
         if (resumed) assert.match(frame.message.content, /AFTER_EOF_ONE[\s\S]*AFTER_EOF_TWO/);
         emit({ type: 'system', subtype: 'init', claude_code_version: '2.1.332' });
@@ -339,14 +344,15 @@ test('Claude steers during a result-first background task and resumes ordered re
     if (message === 'RD streaming input closed' && context) closes.push(context);
   } };
   const { manager, requirement, ready, execution, requests, workspaceRoot } = fixture(t, 'claude-code', script, {
-    initialMessage: 'Start the build', readyMarker: 'running-build', logger,
+    initialMessage: 'Start the build' + 'x'.repeat(11_600), readyMarker: 'running-build', logger,
   });
   await ready;
   const run = manager.listRuns(requirement.id)[0]!;
   const eof = new Promise<void>((resolve) => manager.on('output', ({ line }) => {
     if (line === 'input-ended') resolve();
   }));
-  const live = manager.postHumanMessage(requirement.id, 'LIVE_REPLY');
+  manager.postHumanMessage(requirement.id, 'LIVE_REPLY_ONE' + 'x'.repeat(7_000));
+  const live = manager.postHumanMessage(requirement.id, 'LIVE_REPLY_TWO' + 'y'.repeat(7_000));
   await eof;
   assert.equal(manager.listRuns(requirement.id)[0]?.inputToSequence, live.message.sequence);
   assert.deepEqual(closes, [{ requirementId: requirement.id, sessionId: requirement.session.id, runId: run.id,
@@ -460,7 +466,9 @@ test('headless steering restarts an active provider for an oversized reply when 
     initialMessage: 'Initial task', readyMarker: 'stdin-marker',
   });
   await ready;
-  const reply = manager.postHumanMessage(requirement.id, 'x'.repeat(13_000));
+  const oversized = '💡'.repeat(5_995);
+  const reply = manager.postHumanMessage(requirement.id, oversized);
+  assert.equal(`[Human #${reply.message.sequence}]\n${oversized}`.length, 12_001);
   const first = await execution;
   assert.equal(first.session.lastConsumedMessageSequence, 0);
   for (let attempt = 0; attempt < 60 && manager.getRequirement(requirement.id)?.session.pendingMessageCount; attempt++) {

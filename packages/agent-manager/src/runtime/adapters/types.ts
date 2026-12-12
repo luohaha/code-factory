@@ -24,6 +24,8 @@ export type ProtocolInputCloseReason = 'tasks_drained' | 'legacy_idle' | 'refres
 export interface AgentProtocolIO {
   write(message: Record<string, unknown>): boolean;
   emit(event: NormalizedAgentEvent): void;
+  initialInputDelivered?(): void;
+  steeringFailed?(): void;
   endInput(reason?: ProtocolInputCloseReason): void;
   complete(): void;
   fail(message: string): void;

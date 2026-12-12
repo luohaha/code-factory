@@ -775,8 +775,12 @@ test('large Native Agent input is available in E2B during the Run and removed af
   }
 });
 
-for (const stopDuringUpload of [false, true]) {
-  test(`Native RD ${stopDuringUpload ? 'stops without submitting' : 'steers its first prompt'} during E2B upload`, { timeout: 8_000 }, async () => {
+for (const { action, stopDuringUpload, overflow } of [
+  { action: 'stops without submitting', stopDuringUpload: true },
+  { action: 'steers its first prompt' },
+  { action: 'queues overflow for Steering', overflow: true },
+]) {
+  test(`Native RD ${action} during E2B upload`, { timeout: 8_000 }, async () => {
     const directory = mkdtempSync(join(tmpdir(), 'code-factory-e2b-startup-steering-'));
     const writeStarted = gate();
     const finishWrite = gate();
@@ -788,10 +792,13 @@ for (const stopDuringUpload of [false, true]) {
     const models = createModels();
     models.setProvider(faux.provider);
     const prompts: string[] = [];
-    faux.setResponses([(context) => {
-      prompts.push(JSON.stringify(context.messages));
-      return fauxAssistantMessage('Finished with the correction');
-    }]);
+    faux.setResponses([
+      ...(overflow ? [fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' })] : []),
+      (context) => {
+        prompts.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage('Finished with the correction');
+      },
+    ]);
     const manager = new AgentManager({ workspaceRoot: directory, databasePath: ':memory:',
       store: new SqliteAgentManagerStore(':memory:'), e2bService: sdk.service,
       nativeService: new NativeAgentService(join(directory, 'native.sqlite'), models, sdk.service),
@@ -802,7 +809,7 @@ for (const stopDuringUpload of [false, true]) {
         title: 'Steer on upload', description: 'Long description. '.repeat(300),
         provider: 'native-agent', model: 'faux/faux-1', sandboxId: workspace.id,
       });
-      const execution = manager.runRequirement(requirement.id, 'First instruction');
+      const execution = manager.runRequirement(requirement.id, 'First instruction' + (overflow ? 'x'.repeat(11_960) : ''));
       await writeStarted.wait;
       const reply = manager.postHumanMessage(requirement.id, 'Use the corrected approach');
       const latestReply = manager.postHumanMessage(requirement.id, 'Keep the result concise');

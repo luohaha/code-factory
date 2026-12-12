@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
 import type { AgentTrigger, AgentTriggerContext, AgentTriggerMessage } from '../src/triggers/agent-trigger.ts';
@@ -958,7 +958,7 @@ test('provider handoff references complete oversized description and pending bod
   }
 });
 
-test('native Steering delivers a bounded prefix and later Runs consume the remaining backlog', async () => {
+test('native Steering drains an ordered backlog in bounded batches on the same Run', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'code-factory-native-steer-batch-'));
   const store = new SqliteAgentManagerStore(':memory:');
   const nativeService = new DeferredNativeService(join(directory, 'native.sqlite'));
@@ -977,28 +977,16 @@ test('native Steering delivers a bounded prefix and later Runs consume the remai
     const lastSequence = store.listPendingRdMessages(requirement.id).at(-1)!.sequence;
     manager.interruptRdRun(requirement.id, 'steer');
     await new Promise<void>((resolve) => setImmediate(resolve));
-    const steered = nativeService.steeredMessages[0] ?? '';
-    const firstBoundary = manager.listRuns(requirement.id).find((run) => run.id === firstRunId)?.inputToSequence;
-    assert.ok(steered.length > 0 && steered.length <= 12_000);
-    assert.ok(firstBoundary && firstBoundary < lastSequence);
-    assert.doesNotMatch(steered, /Native pending item 39:/);
-
+    assert.ok(nativeService.steeredMessages.length > 1);
+    assert.ok(nativeService.steeredMessages.every((batch) => batch.length > 0 && batch.length <= 12_000));
+    assert.equal(store.getRun(firstRunId)?.inputToSequence, lastSequence);
+    assert.equal(store.getRequirement(requirement.id)?.session.lastConsumedMessageSequence, 0);
     nativeService.resolvers[0]?.(succeeded);
-    await first;
-    assert.equal(store.getRequirement(requirement.id)?.session.lastConsumedMessageSequence, firstBoundary);
-    for (let index = 1; store.listPendingRdMessages(requirement.id).length > 0; index += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      assert.ok(nativeService.requests[index], `queued native batch ${index} started`);
-      assert.ok((nativeService.requests[index]?.prompt.length ?? 0) <= MAX_HANDOFF_PROMPT_CHARS);
-      nativeService.resolvers[index]?.(succeeded);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      assert.ok(index < 10, 'native backlog completes in a bounded number of Runs');
-    }
-    assert.equal(store.getRequirement(requirement.id)?.session.lastConsumedMessageSequence, lastSequence);
-    const delivered = [steered, ...nativeService.requests.slice(1).map((request) => request.prompt)].join('\n');
-    for (let index = 0; index < 40; index += 1) {
-      assert.equal(delivered.split(`Native pending item ${index}:`).length - 1, 1);
-    }
+    assert.equal((await first).session.lastConsumedMessageSequence, lastSequence);
+    assert.equal(nativeService.requests.length, 1);
+    const delivered = nativeService.steeredMessages.join('\n');
+    assert.deepEqual([...delivered.matchAll(/Native pending item (\d+):/g)].map((match) => Number(match[1])),
+      Array.from({ length: 40 }, (_, index) => index));
   } finally {
     await manager.close();
     rmSync(directory, { recursive: true, force: true });
@@ -1039,6 +1027,39 @@ test('a human reply steers the ordered prefix without pulling later automatic me
   }
 });
 
+test('a rejected native batch keeps concurrent replies queued in order for the next Run', async (t) => {
+  const nativeService = new DeferredNativeService(':memory:');
+  const manager = new AgentManager({ workspaceRoot: process.cwd(), store: new SqliteAgentManagerStore(':memory:'),
+    nativeService, logger: silentLogger });
+  t.after(() => manager.close());
+  const { id } = manager.createRequirement({ title: 'Native rejection', description: 'Task', provider: 'native-agent' });
+  const admission = Promise.withResolvers<boolean>();
+  const submitted = Promise.withResolvers<void>();
+  nativeService.steer = (_, text) => {
+    nativeService.steeredMessages.push(text);
+    submitted.resolve();
+    return admission.promise;
+  };
+  const execution = manager.runRequirement(id, 'Start');
+  const first = manager.postHumanMessage(id, 'First correction');
+  await submitted.promise;
+  const second = manager.postHumanMessage(id, 'Second correction');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(nativeService.steeredMessages.length, 1);
+  admission.resolve(false);
+  const succeeded: RunOutcome = { status: 'succeeded', exitCode: 0,
+    nativeSessionId: 'native-test-session', finalMessage: 'done', error: null };
+  nativeService.resolvers[0]!(succeeded);
+  const settled = await execution;
+  assert.equal(settled.session.pendingMessageCount, 2);
+  assert.equal(nativeService.steeredMessages.length, 1);
+  assert.equal(manager.listRuns(id)[0]!.inputFromSequence, first.message.sequence);
+  assert.match(nativeService.requests[1]!.prompt, /First correction[\s\S]*Second correction/);
+  nativeService.resolvers[1]!(succeeded);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, second.message.sequence);
+});
+
 test('native Steering resumes an oversized message through a complete temporary file', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'code-factory-native-steer-large-'));
   const store = new SqliteAgentManagerStore(':memory:');
@@ -1072,7 +1093,7 @@ test('native Steering resumes an oversized message through a complete temporary 
   }
 });
 
-test('repeated native Steering respects the same Run budget and replays on interruption', async () => {
+test('native Steering releases accepted batches and replays them after an explicit Stop', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'code-factory-native-steer-repeat-'));
   const store = new SqliteAgentManagerStore(':memory:');
   const nativeService = new DeferredNativeService(join(directory, 'native.sqlite'));
@@ -1088,14 +1109,21 @@ test('repeated native Steering respects the same Run budget and replays on inter
     assert.equal(manager.listRuns(requirement.id)[0]?.inputToSequence, firstMessage.message.sequence);
 
     const secondMessage = manager.postHumanMessage(requirement.id, `Second direction: ${'beta '.repeat(1_200)}`);
-    await first;
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(nativeService.steeredMessages.length, 1);
-    assert.equal(store.getRequirement(requirement.id)?.session.lastConsumedMessageSequence, 0);
+    assert.equal(nativeService.steeredMessages.length, 2);
+    assert.match(nativeService.steeredMessages[1]!, /Second direction:/);
+    assert.equal(manager.listRuns(requirement.id)[0]?.inputToSequence, secondMessage.message.sequence);
+    assert.equal(nativeService.requests.length, 1);
+    manager.interruptRdRun(requirement.id, 'stop');
+    const stopped = await first;
+    assert.equal(stopped.session.autoResumePaused, true);
+    assert.equal(stopped.session.lastConsumedMessageSequence, 0);
+    assert.equal(nativeService.requests.length, 1);
+    const resume = manager.runRequirement(requirement.id);
     assert.match(nativeService.requests[1]?.prompt ?? '', /First direction:/);
     assert.doesNotMatch(nativeService.requests[1]?.prompt ?? '', /Second direction:/);
     nativeService.resolvers[1]?.(succeeded);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await resume;
     assert.equal(store.getRequirement(requirement.id)?.session.lastConsumedMessageSequence, firstMessage.message.sequence);
     assert.match(nativeService.requests[2]?.prompt ?? '', /Second direction:/);
     nativeService.resolvers[2]?.(succeeded);
@@ -1886,6 +1914,123 @@ test('a human reply automatically cancels and resumes a one-shot RD Agent', asyn
     manager.close();
   }
 });
+
+function streamingRun(t: TestContext, initialMessage?: string) {
+  const store = new SqliteAgentManagerStore(':memory:');
+  const runner = new InterruptibleRunner();
+  const manager = new AgentManager({ workspaceRoot: process.cwd(), store, runner, logger: silentLogger });
+  t.after(() => manager.close());
+  const requirement = manager.createRequirement({ title: 'Steering', description: 'Task', provider: 'codex' });
+  const { id } = requirement;
+  const execution = manager.runRequirement(id, initialMessage);
+  const request = runner.requests[0]!;
+  request.onNativeSession!('test-thread');
+  const batches: Array<{ text: string; confirm: () => void }> = [];
+  request.onSteeringReady!(({ text }, confirm) => {
+    batches.push({ text, confirm });
+    return 'submitted';
+  });
+  const succeeded: RunOutcome = { status: 'succeeded', exitCode: 0, nativeSessionId: 'test-thread', finalMessage: 'done', error: null };
+  const reply = (body: string) => manager.postHumanMessage(id, body).message.sequence;
+  return { store, runner, manager, id, execution, request, batches, succeeded, reply };
+}
+
+test('a full initial prompt waits for confirmation then drains earlier backlog only through the requested reply', async (t) => {
+  const initial = '💡'.repeat(5_994) + 'x';
+  assert.equal(('[Human #1]\n' + initial).length, 12_000);
+  const { manager, id, execution, request, batches, runner, succeeded, reply, store } = streamingRun(t, initial);
+  const enqueue = (key: string, body: string) => store.appendMessage({
+    id: key, requirementId: id, sessionId: manager.getRequirement(id)!.session.id,
+    author: 'system', body, deliverToRd: true, now: new Date().toISOString(),
+  });
+  enqueue('first', 'a'.repeat(7_000));
+  enqueue('second', 'b'.repeat(11_970));
+  const target = reply('steer');
+  const later = enqueue('later', 'automatic update');
+  assert.equal(batches.length, 0);
+  assert.equal(request.signal?.aborted, false);
+  request.onInitialInputDelivered!();
+  assert.equal(batches.length, 1);
+  assert.match(batches[0]!.text, /^\[System #2\]\na+$/);
+  batches[0]!.confirm();
+  assert.equal(batches.length, 2);
+  assert.equal(batches[1]!.text.length, 12_000);
+  assert.match(batches[1]!.text, /^\[System #3\]\nb+\n\n\[Human #4\]\nsteer$/);
+  batches[1]!.confirm();
+  assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, 0);
+  assert.equal(manager.listRuns(id)[0]!.inputToSequence, target);
+  runner.resolvers[0]!(succeeded);
+  assert.equal((await execution).session.lastConsumedMessageSequence, target);
+  assert.equal(runner.requests.length, 2);
+  assert.match(runner.requests[1]!.invocation.input, /automatic update/);
+  assert.equal(manager.listRuns(id)[0]!.inputFromSequence, later.sequence);
+  runner.resolvers[1]!(succeeded);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(manager.getRequirement(id)!.session.pendingMessageCount, 0);
+});
+
+test('concurrent confirmations recycle capacity once without crossing a gap, including at Run completion', async (t) => {
+  const { manager, id, execution, request, batches, runner, succeeded, reply } = streamingRun(t);
+  const first = reply('a'.repeat(7_000));
+  const second = reply('b'.repeat(4_000));
+  const third = reply('c'.repeat(4_000));
+  const fourth = reply('d'.repeat(4_000));
+  assert.equal(batches.length, 2);
+  assert.equal(request.signal?.aborted, false);
+  batches[1]!.confirm();
+  batches[1]!.confirm();
+  assert.equal(batches.length, 3);
+  assert.equal(manager.listRuns(id)[0]!.inputToSequence, null);
+  batches[0]!.confirm();
+  assert.deepEqual(batches.map(({ text }) => text.slice(0, 10)), ['[Human #1]', '[Human #2]', '[Human #3]', '[Human #4]']);
+  batches[3]!.confirm();
+  assert.equal(manager.listRuns(id)[0]!.inputToSequence, second);
+  assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, 0);
+  runner.resolvers[0]!(succeeded);
+  assert.equal((await execution).session.lastConsumedMessageSequence, second);
+  batches[2]!.confirm(); // An acknowledgment from the previous Run cannot affect the replay.
+  assert.deepEqual(manager.listRuns(id).map((run) => [run.inputFromSequence, run.inputToSequence]),
+    [[third, fourth], [null, second]]);
+  runner.resolvers[1]!(succeeded);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, fourth);
+  assert.deepEqual(manager.listMessages(id).filter((m) => m.author === 'human').map((m) => m.sequence),
+    [first, second, third, fourth]);
+});
+
+for (const reason of ['input closure', 'write failure', 'Stop'] as const) {
+  test(`queued Steering stays replayable on ${reason} while waiting for capacity`, async (t) => {
+    const { manager, id, execution, request, batches, runner, succeeded, reply } = streamingRun(t);
+    const first = reply('a'.repeat(7_000));
+    const second = reply('b'.repeat(7_000));
+    assert.equal(batches.length, 1);
+    if (reason === 'Stop') manager.interruptRdRun(id, 'stop');
+    else if (reason === 'input closure') request.onStreamingInputClosed!('process_exit');
+    else request.onStreamingWriteFailed!();
+    batches[0]!.confirm();
+    assert.equal(batches.length, 1);
+    if (reason !== 'Stop') runner.resolvers[0]!({ ...succeeded, status: 'failed', exitCode: 1, error: 'failed' });
+    const settled = await execution;
+    assert.equal(settled.session.lastConsumedMessageSequence, 0);
+    assert.equal(settled.session.pendingMessageCount, 2);
+    if (reason === 'Stop') {
+      assert.equal(settled.session.autoResumePaused, true);
+      assert.equal(runner.requests.length, 1);
+      assert.equal(manager.listRuns(id)[0]!.inputToSequence, null);
+      return;
+    }
+    assert.equal(runner.requests.length, 2);
+    assert.equal(manager.listRuns(id)[0]!.inputFromSequence, first);
+    runner.resolvers[1]!(succeeded);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, first);
+    assert.equal(manager.listRuns(id)[0]!.inputFromSequence, second);
+    runner.resolvers[2]!(succeeded);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(manager.getRequirement(id)!.session.lastConsumedMessageSequence, second);
+    assert.equal(manager.listMessages(id).filter((m) => m.author === 'human').length, 2);
+  });
+}
 
 test('steering does not cancel a Run that already received the latest human reply', async () => {
   const runner = new InterruptibleRunner();

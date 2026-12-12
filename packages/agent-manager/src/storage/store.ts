@@ -224,7 +224,7 @@ export interface AgentManagerStore {
     body: string;
     runId: string | null;
   }>;
-  listPendingRdMessages(requirementId: string): RequirementMessage[];
+  listPendingRdMessages(requirementId: string, afterSequence?: number): RequirementMessage[];
   createAgentTimer(input: CreateAgentTimerRecord): AgentTimer;
   getAgentTimer(id: string): AgentTimer | null;
   listAgentTimers(requirementId?: string): AgentTimer[];
