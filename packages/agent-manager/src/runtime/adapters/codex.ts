@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { codexUsage } from './usage.js';
+import { codexUsage, modelName } from './usage.js';
 
 import type {
   AgentAdapter,
@@ -301,11 +301,22 @@ export class CodexAdapter implements AgentAdapter {
               return;
             }
             const params = record(frame.params);
-            if (completed || !threadId || params?.threadId !== threadId) return;
+            if (completed || !params) return;
+            // Resume may publish restored totals on either side of the RPC reply.
+            // They include any work done outside the Manager since the last Run.
+            if (frame.method === 'thread/tokenUsage/updated' && !turnId && input.nativeSessionId
+              && params.threadId === input.nativeSessionId) {
+              const restored = codexUsage(record(params.tokenUsage)?.total, model);
+              if (restored?.snapshot) io.emit({ kind: 'other', usage: { baseline: restored.snapshot }, raw: frame });
+              return;
+            }
+            if (!threadId || params.threadId !== threadId) return;
             const turn = record(params.turn);
             if (frame.method === 'turn/started' && typeof turn?.id === 'string' && (!turnId || turn.id === turnId)) {
               setTurnReady(turn.id);
               emit({ type: 'turn.started' });
+            } else if (frame.method === 'model/rerouted' && turnId && params.turnId === turnId) {
+              model = modelName(params.toModel) ?? model;
             } else if (frame.method === 'thread/tokenUsage/updated' && turnId && params.turnId === turnId) {
               const usage = codexUsage(record(params.tokenUsage)?.total, model);
               if (usage) io.emit({ kind: 'other', usage, raw: frame });

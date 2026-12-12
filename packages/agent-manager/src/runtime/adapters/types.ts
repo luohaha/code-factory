@@ -46,6 +46,8 @@ export interface StreamingAgentInvocation extends AgentInvocation {
 
 export interface NormalizedAgentEvent {
   usage?: {
+    /** Restored session totals, or 'process' when counters never carry across invocations. */
+    baseline?: ModelTokens[] | 'process';
     /** Native session totals, possibly spread across several models. */
     snapshot?: ModelTokens[];
     /** Per-turn counts when the full snapshot cannot be differenced. */

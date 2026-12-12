@@ -28,23 +28,32 @@ function protocolFixture(invocation: StreamingAgentInvocation) {
     receive: (message: Record<string, unknown>) => protocol.receive(JSON.stringify(message)) };
 }
 
-test('Codex reports only active-turn counters and resolves the CLI default model', () => {
+test('Codex reports only active-turn counters under the CLI default and rerouted models', () => {
   const adapter = new CodexAdapter();
   const input = { prompt: 'count', nativeSessionId: null };
   const { receive, writes, events } = protocolFixture(adapter.buildStreamingRdInvocation(adapter.buildRdInvocation(input), input, '/workspace'));
   receive({ id: writes[0]!.id, result: {} });
   receive({ id: writes.at(-1)!.id, result: { thread: { id: 'thread' }, model: 'gpt-test' } });
   receive({ id: writes.at(-1)!.id, result: { turn: { id: 'current' } } });
-  const usage = (threadId: string, turnId: string) => receive({
+  const usage = (threadId: string, turnId: string, inputTokens = 80) => receive({
     method: 'thread/tokenUsage/updated', params: { threadId, turnId, tokenUsage: {
-      total: { inputTokens: 80, cachedInputTokens: 50, outputTokens: 9, reasoningOutputTokens: 2 },
+      total: { inputTokens, cachedInputTokens: 50, outputTokens: 9, reasoningOutputTokens: 2 },
     } },
   });
   usage('thread', 'other');
   usage('wrong', 'current');
   usage('thread', 'current');
+  const reroute = (threadId: string, turnId: string, toModel: string) => receive({
+    method: 'model/rerouted', params: { threadId, turnId, fromModel: 'gpt-test', toModel },
+  });
+  reroute('thread', 'current', 'gpt-new');
+  reroute('wrong', 'current', 'unrelated');
+  reroute('thread', 'other', 'other');
+  reroute('thread', 'current', '  ');
+  usage('thread', 'current', 110);
   assert.deepEqual(events.flatMap((event) => event.usage?.snapshot ?? []), [
     { model: 'gpt-test', input: 80, cached: 50, output: 9 },
+    { model: 'gpt-new', input: 110, cached: 50, output: 9 },
   ]);
   assert.equal(adapter.parseLine('{"type":"turn.completed","usage":{"input_tokens":-10,"output_tokens":1}}')?.usage, undefined);
 });

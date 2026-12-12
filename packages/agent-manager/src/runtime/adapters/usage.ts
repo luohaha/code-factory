@@ -9,7 +9,7 @@ function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function modelName(value: unknown): string | null {
+export function modelName(value: unknown): string | null {
   return typeof value === 'string' && value.trim() && value.length <= 200 ? value.trim() : null;
 }
 

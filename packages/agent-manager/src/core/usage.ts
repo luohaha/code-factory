@@ -23,14 +23,21 @@ function delta(current: ModelTokens, before?: ModelTokens): ModelTokens | null {
 export function runUsageRecorder(store: AgentManagerStore, run: AgentRun, resumeId: string | null) {
   const totals = new Map<string | null, ModelTokens>();
   const seen = new Set<string>();
-  let previous = resumeId && run.provider !== 'native-agent' ? store.previousUsageSnapshot(run.id, resumeId) : [];
+  let initial: ModelTokens[] | 'process' | null =
+    resumeId && run.provider !== 'native-agent' ? store.previousUsageSnapshot(run.id, resumeId) : [];
+  let previous: ModelTokens[] | null | undefined;
   return (report: NormalizedAgentEvent['usage']) => {
     if (!report || (report.id && seen.has(report.id))) return;
+    // A CLI can repeat its initialization between turns in the same process.
+    if (report.baseline) {
+      if (previous === undefined) initial = report.baseline;
+      return;
+    }
     if (report.id) seen.add(report.id);
     const { snapshot, turn } = report;
     // Codex has one thread-wide counter even if the selected model changes.
     // Claude's modelUsage has separate counters, including subagents.
-    const baseline = previous;
+    const baseline = previous !== undefined ? previous : initial === 'process' ? [] : initial;
     const changes = snapshot && baseline ? snapshot.map((item) => delta(item,
       run.provider === 'codex' ? baseline[0] : baseline.find((old) => old.model === item.model))) : null;
     const increments = changes && changes.every((item) => item !== null)
@@ -43,7 +50,8 @@ export function runUsageRecorder(store: AgentManagerStore, run: AgentRun, resume
       else totals.set(model, { ...item, model });
     }
     previous = snapshot ?? null;
-    store.saveRunUsage(run.id, { tokens: [...totals.values()], snapshot: previous });
+    // A future CLI upgrade cannot restore counters that the old process never persisted.
+    store.saveRunUsage(run.id, { tokens: [...totals.values()], snapshot: initial === 'process' ? [] : previous });
   };
 }
 

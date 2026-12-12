@@ -10,6 +10,7 @@ import { runUsageRecorder, usageStatistics } from '../src/core/usage.ts';
 import { createAgentManagerServer } from '../src/http/server.ts';
 import { createLogger } from '../src/infrastructure/logger.ts';
 import { ClaudeCodeAdapter } from '../src/runtime/adapters/claude-code.ts';
+import { CodexAdapter } from '../src/runtime/adapters/codex.ts';
 import { quotaWindows } from '../src/runtime/adapters/quota.ts';
 import { QuotaService } from '../src/runtime/quota-service.ts';
 import { SqliteAgentManagerStore } from '../src/storage/sqlite-store.ts';
@@ -90,6 +91,55 @@ test('session counts survive restart, ignore old and native runs, and never bill
   }
 });
 
+for (const beforeReply of [true, false]) {
+  test(`Codex excludes external usage restored ${beforeReply ? 'before' : 'after'} the resume reply`, () => {
+    const store = new SqliteAgentManagerStore(':memory:');
+    try {
+      store.createRequirement({ requirementId: 'req', sessionId: 'session', provider: 'codex', title: 'Count', description: '', now: at(0) });
+      const begin = (id: string, resumeId: string | null) => runUsageRecorder(store, store.beginRun({
+        runId: id, requirementId: 'req', provider: 'codex', role: 'rd', taskSummary: '', now: at(0),
+      }).run, resumeId);
+      begin('first', null)({ snapshot: [{ model: 'gpt-test', input: 120, output: 10, cached: 40 }] });
+      store.finishRdRun('first', outcome, at(0));
+      const record = begin('second', 'thread');
+      const adapter = new CodexAdapter();
+      const input = { prompt: 'count', nativeSessionId: 'thread' };
+      const invocation = adapter.buildStreamingRdInvocation(adapter.buildRdInvocation(input), input, '/workspace');
+      let id: unknown;
+      const protocol = invocation.connect({
+        write(message) { id = message.id; return true; },
+        emit(event) { record(event.usage); },
+        complete() {}, endInput() {}, fail: assert.fail, unsupported: assert.fail,
+      });
+      const reply = (result: object) => protocol.receive(JSON.stringify({ id, result }));
+      const report = (threadId: string, turnId: string, n: number) => protocol.receive(JSON.stringify({
+        method: 'thread/tokenUsage/updated', params: { threadId, turnId, tokenUsage: {
+          total: { inputTokens: 120 * n, outputTokens: 10 * n, cachedInputTokens: 40 * n },
+        } },
+      }));
+      protocol.start();
+      reply({});
+      if (beforeReply) report('thread', 'external', 2);
+      reply({ thread: { id: 'thread' }, model: 'gpt-test' });
+      if (!beforeReply) report('thread', 'external', 2);
+      report('other', 'external', 5);
+      assert.equal(usageStatistics(store, 7, undefined, now).total.recorded, 1);
+      reply({ turn: { id: 'active' } });
+      report('thread', 'external', 5);
+      report('thread', 'active', 2.5);
+      protocol.receive(JSON.stringify({ method: 'model/rerouted', params: {
+        threadId: 'thread', turnId: 'active', fromModel: 'gpt-test', toModel: 'gpt-new',
+      } }));
+      report('thread', 'active', 3);
+      store.finishRdRun('second', outcome, at(0));
+      const stats = usageStatistics(store, 7, undefined, now);
+      assert.deepEqual(stats.total, { runs: 2, recorded: 2, input: 240, output: 20, cached: 80 });
+      assert.deepEqual(stats.models.map(({ label, input, output }) => [label, input + output]),
+        [['gpt-test', 195], ['gpt-new', 65]]);
+    } finally { store.close(); }
+  });
+}
+
 test('retained cancelled work still counts, hides its title and expires with its Requirement', () => {
   const store = new SqliteAgentManagerStore(':memory:');
   try {
@@ -106,6 +156,39 @@ test('retained cancelled work still counts, hides its title and expires with its
     assert.equal(usageStatistics(store, 7, undefined, now).total.runs, 0);
   } finally { store.close(); }
 });
+
+for (const [first, second, restored] of [
+  ['2.1.150', '2.1.150', 0],
+  ['2.1.276', '2.1.276', 0],
+  ['2.1.277', '2.1.277', 1],
+  ['2.1.333', '2.1.333', 1],
+  ['2.1.150', '2.1.333', 0],
+  ['2.1.333', '2.1.150', 0],
+  ['unknown', 'unknown', 1],
+] as const) {
+  test(`Claude counts each turn once when resuming ${first} with ${second}`, () => {
+    const store = new SqliteAgentManagerStore(':memory:');
+    try {
+      store.createRequirement({ requirementId: 'req', sessionId: 'session', provider: 'claude-code', title: 'Count', description: '', now: at(0) });
+      const adapter = new ClaudeCodeAdapter();
+      const invoke = (id: string, version: string, resumeId: string | null, reports: number[]) => {
+        const { run } = store.beginRun({ runId: id, requirementId: 'req', provider: 'claude-code', role: 'rd', taskSummary: '', now: at(0) });
+        const record = runUsageRecorder(store, run, resumeId);
+        for (const n of reports) {
+          record(adapter.parseLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'thread', claude_code_version: version }))!.usage);
+          record(adapter.parseLine(JSON.stringify({ type: 'result', modelUsage: {
+            opus: { inputTokens: 100 * n, outputTokens: 10 * n },
+          } }))!.usage);
+        }
+        store.finishRdRun(id, outcome, at(0));
+      };
+      invoke('first', first, null, [1]);
+      invoke('second', second, 'thread', [restored + 1, restored + 2]);
+      assert.deepEqual(usageStatistics(store, 7, undefined, now).total,
+        { runs: 2, recorded: 2, input: 300, output: 30, cached: null });
+    } finally { store.close(); }
+  });
+}
 
 test('Claude multi-turn results include subagents once, support per-turn fallback and preserve partial usage on failure', () => {
   const store = new SqliteAgentManagerStore(':memory:');

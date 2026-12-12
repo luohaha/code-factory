@@ -10,7 +10,7 @@ export interface ModelTokens {
 
 export interface RunUsage {
   tokens: ModelTokens[];
-  /** Last native-session counters, kept separately from this Run's deltas. */
+  /** Resumable counters, separate from Run deltas. [] starts at zero, null means unknown. */
   snapshot: ModelTokens[] | null;
 }
 
