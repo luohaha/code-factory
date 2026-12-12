@@ -37,6 +37,9 @@ import {
 } from './store.js';
 import type {
   AgentRun,
+  RunUsage,
+  UsageRecord,
+  UsageProvider,
   AgentTraceEvent,
   AgentSession,
   ManagerEvent,
@@ -654,6 +657,38 @@ export class SqliteAgentManagerStore implements AgentManagerStore {
       ? this.#db.prepare('SELECT * FROM agent_runs WHERE requirement_id = ? ORDER BY started_at DESC, rowid DESC').all(requirementId)
       : this.#db.prepare('SELECT * FROM agent_runs ORDER BY started_at DESC, rowid DESC').all();
     return (rows as Row[]).map(runFrom);
+  }
+
+  saveRunUsage(runId: string, usage: RunUsage): void {
+    this.#db.prepare(`INSERT INTO agent_run_usage (run_id, tokens_json, snapshot_json)
+      VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET
+      tokens_json = excluded.tokens_json, snapshot_json = excluded.snapshot_json`)
+      .run(runId, JSON.stringify(usage.tokens), usage.snapshot ? JSON.stringify(usage.snapshot) : null);
+  }
+
+  previousUsageSnapshot(runId: string, nativeSessionId: string): RunUsage['snapshot'] {
+    // Never skip an intervening Run without counters. Its spend would leak into the next Run.
+    const row = this.#db.prepare(`SELECT prev.native_session_id, u.snapshot_json FROM agent_runs current
+      JOIN agent_runs prev ON prev.rowid = (
+        SELECT MAX(r.rowid) FROM agent_runs r WHERE r.session_id = current.session_id AND r.rowid < current.rowid
+      ) AND prev.provider = current.provider
+      LEFT JOIN agent_run_usage u ON u.run_id = prev.id WHERE current.id = ?`).get(runId);
+    return row?.native_session_id === nativeSessionId && typeof row.snapshot_json === 'string'
+      ? JSON.parse(row.snapshot_json) : null;
+  }
+
+  listUsageRecords(since: string, until: string, provider?: UsageProvider): UsageRecord[] {
+    const rows = this.#db.prepare(`SELECT r.requirement_id, CASE WHEN q.status <> 'cancelled' THEN q.title END AS title,
+      r.role, r.provider, r.started_at, u.tokens_json
+      FROM agent_runs r JOIN requirements q ON q.id = r.requirement_id
+      LEFT JOIN agent_run_usage u ON u.run_id = r.id
+      WHERE r.started_at >= ? AND r.started_at < ? AND r.provider IN ('codex', 'claude-code')
+        AND (? IS NULL OR r.provider = ?)`).all(since, until, provider ?? null, provider ?? null);
+    return rows.map((row) => ({
+      requirementId: String(row.requirement_id), title: row.title === null ? null : String(row.title),
+      role: String(row.role) as UsageRecord['role'], provider: String(row.provider) as UsageProvider,
+      startedAt: String(row.started_at), tokens: row.tokens_json ? JSON.parse(String(row.tokens_json)) : [],
+    }));
   }
 
   getRun(id: string): AgentRun | null {

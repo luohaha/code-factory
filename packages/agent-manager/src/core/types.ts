@@ -1,4 +1,64 @@
 export type AgentProvider = 'codex' | 'claude-code' | 'native-agent';
+export type UsageProvider = Exclude<AgentProvider, 'native-agent'>;
+
+export interface ModelTokens {
+  model: string | null;
+  input: number;
+  output: number;
+  cached: number | null;
+}
+
+export interface RunUsage {
+  tokens: ModelTokens[];
+  /** Last native-session counters, kept separately from this Run's deltas. */
+  snapshot: ModelTokens[] | null;
+}
+
+export interface UsageBucket {
+  runs: number;
+  recorded: number;
+  input: number;
+  output: number;
+  cached: number | null;
+}
+
+export interface UsageBreakdown extends UsageBucket {
+  key: string;
+  label: string | null;
+  provider?: UsageProvider;
+}
+
+export interface UsageStatistics {
+  timeZone: string;
+  total: UsageBucket;
+  daily: Array<UsageBucket & { date: string }>;
+  requirements: UsageBreakdown[];
+  models: UsageBreakdown[];
+  roles: UsageBreakdown[];
+}
+
+export interface UsageRecord {
+  provider: UsageProvider;
+  requirementId: string;
+  title: string | null;
+  role: RunRole;
+  startedAt: string;
+  tokens: ModelTokens[];
+}
+
+export interface QuotaWindow {
+  minutes: number;
+  usedPercent: number;
+  resetsAt: string | null;
+}
+
+export interface ProviderQuota {
+  provider: UsageProvider;
+  windows: QuotaWindow[];
+  refreshedAt: string | null;
+  status: 'available' | 'unavailable' | 'stale';
+}
+
 export type SandboxKind = 'local' | 'local-sandbox' | 'e2b';
 export type SandboxStatus = 'running' | 'paused' | 'terminated' | 'unreachable' | 'unknown';
 export interface Sandbox {

@@ -275,6 +275,7 @@ The first implementation uses Node.js `node:sqlite`:
 
 - Foreign keys, WAL mode, and a busy timeout are enabled.
 - Requirement and AgentSession are created atomically.
+- Each headless Run can have one `agent_run_usage` row. A per-Run collector updates it with normalized per-model token counts and the most recent native session counters. The next RD Run can use the previous snapshot only for the same provider, AgentSession and native conversation. Usage survives restart and follows Run deletion through a cascading foreign key. Missing rows remain unknown. No conversation replay or transcript scan is needed.
 - Attachment retention is independent of Requirement status. `attachmentRetentionDays` defaults to 7 days and is dynamically configurable from 1 to 36500 days. Startup and daily sweeps, plus saving the setting, expire Human uploads (including unclaimed ones) and Agent publications by attachment `createdAt`, deferring Requirements with any running RD or Reviewer Run until a later sweep. Metadata deletion and file-deletion tombstones commit in one transaction; failed file removals retry on later sweeps. Requirements and message text remain. Reclaimed IDs return 404, and original publication source files are untouched. `attachments.purged` reports the affected Requirement IDs, count, and cutoff; the dashboard hides expired attachment links, including from older in-flight snapshots.
 - A daily retention sweep deletes expired CANCELLED and DONE Requirements. Defaults are 7 and 365 days respectively, measured from the terminal transition's `updatedAt`; configuration updates apply immediately and trigger a sweep, and a zero-day policy also sweeps when a Requirement enters the matching terminal state. A Requirement with any running Run is deferred so an in-flight Reviewer can persist and deliver its result; completing that Run immediately retries a zero-day purge.
 - Expiry deletes the Requirement inside one SQLite transaction. Before foreign-key cascades remove its AgentSession, Runs, messages, attachment metadata, PRs, PR observations, ReviewRequests, trigger receipts, and related ManagerEvents, the transaction records attachment paths as pending-deletion tombstones; surviving child Requirements have parent and source-Session references cleared. Attachment files are removed after commit, and failed or interrupted file deletions remain discoverable for retry on the next sweep.
@@ -285,6 +286,8 @@ The first implementation uses Node.js `node:sqlite`:
 - Configuration is validated before use and replaced atomically with file mode `0600`; it is operational state rather than a domain entity stored in SQLite.
 
 ## 9. Web Dashboard
+
+The **Usage** page queries two independent sources on demand. An in-memory quota service reads account limits from the local Codex and Claude Code CLIs. These limits can cover activity outside this Manager. The statistics endpoint aggregates retained headless Runs across this Manager's workspaces by start date, Requirement, model and role. Only the latter data responds to date and provider filters. Native Agent Runs are outside this view. Opening Usage never starts an RD or Reviewer Run and quota failures do not affect scheduling or message consumption.
 
 The Web application contains four boards:
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { codexUsage } from './usage.js';
 
 import type {
   AgentAdapter,
@@ -195,6 +196,7 @@ export class CodexAdapter implements AgentAdapter {
       isUnsupported: (stderr) => /(?:unrecognized subcommand ['"]app-server|unexpected argument ['"]--stdio)/i.test(stderr),
       connect: (io) => {
         let threadId: string | undefined;
+        let model = input.model;
         let turnId: string | undefined;
         let completed = false;
         let canSteer = true;
@@ -257,6 +259,7 @@ export class CodexAdapter implements AgentAdapter {
               return;
             }
             threadId = thread.id;
+            model = stringField(record(response.result) ?? {}, 'model') ?? model;
             emit({ type: 'thread.started', thread_id: threadId });
             startTurn();
           });
@@ -303,6 +306,9 @@ export class CodexAdapter implements AgentAdapter {
             if (frame.method === 'turn/started' && typeof turn?.id === 'string' && (!turnId || turn.id === turnId)) {
               setTurnReady(turn.id);
               emit({ type: 'turn.started' });
+            } else if (frame.method === 'thread/tokenUsage/updated' && turnId && params.turnId === turnId) {
+              const usage = codexUsage(record(params.tokenUsage)?.total, model);
+              if (usage) io.emit({ kind: 'other', usage, raw: frame });
             } else if ((frame.method === 'item/started' || frame.method === 'item/completed') && turnId && params.turnId === turnId) {
               const item = record(params.item);
               if (!item || typeof item.type !== 'string') return;
@@ -406,8 +412,10 @@ export class CodexAdapter implements AgentAdapter {
       };
     }
     if (type === 'turn.completed') {
+      const usage = codexUsage(raw.usage, raw.model);
       return {
         kind: 'completed',
+        ...(usage ? { usage } : {}),
         traces: [{ kind: 'lifecycle', status: 'completed', title: 'Agent turn completed', nativeType: type }],
         raw,
       };

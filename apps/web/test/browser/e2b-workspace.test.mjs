@@ -79,7 +79,9 @@ for (const locale of ['en', 'zh-CN']) {
       await route.fulfill({ status, json: body });
     });
     await page.goto(baseUrl);
-    await page.locator('header').getByText('/fixture', { exact: true }).waitFor();
+    const workspaceLabel = page.locator('main > header').getByTitle('/fixture', { exact: true });
+    await workspaceLabel.waitFor();
+    assert.equal(await workspaceLabel.innerText(), 'fixture');
     const chinese = locale === 'zh-CN';
     await page.getByRole('button', { name: chinese ? '工作区' : 'Workspaces', exact: true }).click();
     await page.getByRole('button', { name: chinese ? '创建工作区' : 'Create workspace', exact: true }).click();

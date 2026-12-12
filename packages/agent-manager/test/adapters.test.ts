@@ -28,6 +28,40 @@ function protocolFixture(invocation: StreamingAgentInvocation) {
     receive: (message: Record<string, unknown>) => protocol.receive(JSON.stringify(message)) };
 }
 
+test('Codex reports only active-turn counters and resolves the CLI default model', () => {
+  const adapter = new CodexAdapter();
+  const input = { prompt: 'count', nativeSessionId: null };
+  const { receive, writes, events } = protocolFixture(adapter.buildStreamingRdInvocation(adapter.buildRdInvocation(input), input, '/workspace'));
+  receive({ id: writes[0]!.id, result: {} });
+  receive({ id: writes.at(-1)!.id, result: { thread: { id: 'thread' }, model: 'gpt-test' } });
+  receive({ id: writes.at(-1)!.id, result: { turn: { id: 'current' } } });
+  const usage = (threadId: string, turnId: string) => receive({
+    method: 'thread/tokenUsage/updated', params: { threadId, turnId, tokenUsage: {
+      total: { inputTokens: 80, cachedInputTokens: 50, outputTokens: 9, reasoningOutputTokens: 2 },
+    } },
+  });
+  usage('thread', 'other');
+  usage('wrong', 'current');
+  usage('thread', 'current');
+  assert.deepEqual(events.flatMap((event) => event.usage?.snapshot ?? []), [
+    { model: 'gpt-test', input: 80, cached: 50, output: 9 },
+  ]);
+  assert.equal(adapter.parseLine('{"type":"turn.completed","usage":{"input_tokens":-10,"output_tokens":1}}')?.usage, undefined);
+});
+
+test('Claude task notifications can update tokens without completing a pending RD message', () => {
+  const adapter = new ClaudeCodeAdapter();
+  const { receive, events, protocol } = protocolFixture(adapter.buildStreamingRdInvocation(
+    adapter.buildRdInvocation({ prompt: 'count', nativeSessionId: null }),
+  ));
+  receive({ type: 'result', uuid: 'bg', origin: { kind: 'task-notification' }, subtype: 'success', result: 'background',
+    modelUsage: { opus: { inputTokens: 3, outputTokens: 2, cacheReadInputTokens: 10, cacheCreationInputTokens: 5 } } });
+  assert.equal(events.at(-1)?.kind, 'other');
+  assert.equal(events.at(-1)?.message, undefined);
+  assert.deepEqual(events.at(-1)?.usage, { id: 'bg', snapshot: [{ model: 'opus', input: 18, output: 2, cached: 10 }] });
+  protocol.dispose?.();
+});
+
 test('Codex negotiates metadata-only resume without requesting full history', () => {
   const adapter = new CodexAdapter();
   const input = { prompt: 'continue', nativeSessionId: 'saved-thread' };

@@ -1,7 +1,7 @@
 'use client';
 
 import Image from 'next/image';
-import { memo, type RefObject, type SyntheticEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, type RefObject, Suspense, type SyntheticEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { version } from '@/package.json';
@@ -14,6 +14,7 @@ import {
   BellOff,
   BellRing,
   Bot,
+  ChartNoAxesColumn,
   Check,
   CircleDot,
   Clock3,
@@ -170,7 +171,8 @@ import { RequirementTreeView } from '@/components/requirement-tree-view';
 
 type ConnectionState = 'connecting' | 'online' | 'reconnecting' | 'offline';
 type TimeRange = '1d' | '7d' | '30d' | '90d' | 'all';
-type DashboardView = RequirementDetailSourceView;
+const UsageDashboard = lazy(() => import('@/components/usage-dashboard'));
+type DashboardView = RequirementDetailSourceView | 'usage';
 
 const timeRangeOptions: Array<{ value: TimeRange; label: TranslationKey }> = [
   { value: '1d', label: 'Last 24 hours' },
@@ -193,10 +195,10 @@ const requirementColumns: Array<{
   title: TranslationKey;
   tone: string;
 }> = [
-  { status: 'todo', title: 'TODO', tone: 'bg-sky-500' },
-  { status: 'doing', title: 'DOING', tone: 'bg-amber-500' },
-  { status: 'waiting_confirmation', title: 'AWAITING CONFIRMATION', tone: 'bg-violet-500' },
-  { status: 'done', title: 'DONE', tone: 'bg-emerald-600' },
+  { status: 'todo', title: 'To do', tone: 'bg-sky-500' },
+  { status: 'doing', title: 'In progress', tone: 'bg-amber-500' },
+  { status: 'waiting_confirmation', title: 'To confirm', tone: 'bg-violet-500' },
+  { status: 'done', title: 'Done', tone: 'bg-emerald-600' },
 ];
 
 const pullRequestColumns: Array<{ status: PullRequestStatus; title: TranslationKey; tone: string }> = [
@@ -1263,7 +1265,9 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button size="sm" disabled={disabled} />}><Plus data-icon="inline-start" />{t('New requirement')}</DialogTrigger>
+      <DialogTrigger render={<Button size="sm" className="max-[390px]:size-8 max-[390px]:px-0" disabled={disabled} aria-label={t('New requirement')} title={t('New requirement')} />}>
+        <Plus data-icon="inline-start" /><span className="max-[390px]:hidden">{t('New')}</span>
+      </DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-w-lg">
         <form className="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col" onSubmit={submit}>
           <DialogHeader className="shrink-0 px-4 pt-4 pr-12">
@@ -3320,7 +3324,7 @@ function Dashboard() {
     const trimmed = query.trim();
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      if (!trimmed || view === 'timers' || view === 'sandboxes') {
+      if (!trimmed || view === 'timers' || view === 'sandboxes' || view === 'usage') {
         setSearchResponse({ query: '', items: [] });
         setSearching(false);
         setSearchError(null);
@@ -3772,9 +3776,10 @@ function Dashboard() {
     : selectedWorkspace?.status === 'paused' ? 'Paused' : selectedWorkspace?.status === 'terminated' ? 'Terminated'
     : selectedWorkspace?.status === 'unreachable' ? 'Unreachable' : 'Unknown';
   const workspaceLabel = workspace?.root ?? t('Workspace not connected');
+  const workspaceName = workspace?.root.split(/[\\/]/).filter(Boolean).at(-1) ?? workspaceLabel;
   const viewTitle: TranslationKey = view === 'requirements'
-    ? 'Requirement workflow'
-    : view === 'relationships' ? 'Requirement relationships'
+    ? (locale === 'en' ? 'Requirements' : 'Requirement workflow')
+    : view === 'relationships' ? 'Requirement tree'
     : view === 'pull_requests' ? 'Pull Requests' : view === 'sessions' ? 'RD Agent Sessions' : view === 'sandboxes' ? 'Workspaces' : 'Scheduled wake-ups';
   const searchLabel: TranslationKey = view === 'sandboxes'
     ? 'Search workspaces'
@@ -3802,7 +3807,7 @@ function Dashboard() {
   return (
     <main className={`${standaloneId ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} bg-background text-foreground`}>
       <header className="sticky top-0 z-30 shrink-0 border-b border-border/80 bg-background/92 backdrop-blur-xl">
-        <div className={`flex items-center gap-3 px-4 lg:px-6 ${standaloneId ? 'h-14' : 'flex-wrap py-2 lg:h-14 lg:flex-nowrap lg:py-0'}`}>
+        <div className={`flex items-center gap-2 px-3 sm:gap-3 sm:px-4 lg:px-6 ${standaloneId ? 'h-14' : 'flex-wrap py-2 xl:h-14 xl:flex-nowrap xl:py-0'}`}>
           <div className="flex shrink-0 items-center gap-2.5">
             <Image src="/logo.svg" alt="" aria-hidden="true" width={32} height={32} className="size-8 shrink-0" />
             <div className="hidden sm:block">
@@ -3817,20 +3822,21 @@ function Dashboard() {
               <span className="hidden sm:inline">{t('Back to dashboard')}</span>
             </Button>
           ) : (
-          <nav className="order-last flex w-full min-w-0 items-center gap-1 overflow-x-auto py-1 lg:order-none lg:ml-5 lg:h-full lg:w-auto lg:flex-1 lg:py-0" aria-label={t('Main navigation')}>
-            <Button variant="ghost" size="sm" className={view === 'requirements' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('requirements')}><LayoutDashboard data-icon="inline-start" />{t('Requirements')}</Button>
-            <Button variant="ghost" size="sm" className={view === 'relationships' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('relationships')}><Network data-icon="inline-start" />{t('Relationships')}</Button>
-            <Button variant="ghost" size="sm" className={view === 'pull_requests' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('pull_requests')}><GitPullRequest data-icon="inline-start" />PR</Button>
+          <nav className="order-last grid w-full min-w-0 grid-cols-[1.3fr_0.85fr_0.85fr_1fr] items-center gap-1 py-1 max-sm:[&_button]:px-1 max-sm:[&_button]:text-xs max-sm:[&_svg]:hidden sm:flex sm:flex-wrap xl:order-none xl:ml-3 xl:h-full xl:w-auto xl:flex-1 xl:py-0" aria-label={t('Main navigation')}>
+            <Button variant="ghost" size="sm" title={t('Requirement board')} className={view === 'requirements' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('requirements')}><LayoutDashboard data-icon="inline-start" />{t('Board')}</Button>
+            <Button variant="ghost" size="sm" title={t('Requirement relationship tree')} className={view === 'relationships' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('relationships')}><Network data-icon="inline-start" />{t('Tree')}</Button>
+            <Button variant="ghost" size="sm" title={t('Pull Requests')} className={view === 'pull_requests' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('pull_requests')}><GitPullRequest data-icon="inline-start" />{t('PRs')}</Button>
             <Button variant="ghost" size="sm" className={view === 'sessions' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('sessions')}><Activity data-icon="inline-start" />{t('Sessions')}</Button>
             <Button variant="ghost" size="sm" className={view === 'sandboxes' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('sandboxes')}><FolderGit2 data-icon="inline-start" />{t('Workspaces')}</Button>
             <Button variant="ghost" size="sm" className={view === 'timers' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('timers')}><Clock3 data-icon="inline-start" />{t('Timers')}</Button>
+            <Button variant="ghost" size="sm" className={view === 'usage' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('usage')}><ChartNoAxesColumn data-icon="inline-start" />{t('Usage')}</Button>
           </nav>
           )}
 
-          <div className={`ml-auto flex items-center gap-2 ${standaloneId ? '' : 'min-w-0 flex-1 flex-wrap justify-end lg:flex-none lg:flex-nowrap'}`}>
-            <div className="hidden max-w-80 items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[10px] lg:flex">
+          <div className={`ml-auto flex items-center gap-1 sm:gap-2 ${standaloneId ? '' : 'min-w-0 flex-1 flex-wrap justify-end lg:flex-none lg:flex-nowrap'}`}>
+            <div title={workspaceLabel} className="hidden max-w-36 items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[10px] lg:flex 2xl:max-w-64">
               <CircleDot className={`size-3 shrink-0 ${connection === 'online' ? 'text-emerald-500' : connection === 'reconnecting' ? 'text-amber-500' : 'text-rose-500'}`} />
-              <span className="truncate font-mono">{workspaceLabel}</span>
+              <span className="truncate font-mono">{workspaceName}</span>
             </div>
             {!standaloneId ? <Button
               variant={notificationsEnabled && notificationAvailability === 'ready' ? 'secondary' : 'outline'}
@@ -3851,7 +3857,9 @@ function Dashboard() {
             >
               {theme === 'dark' ? <Sun /> : <Moon />}
             </Button>
-            <Button variant="outline" size="sm" aria-label={t('Switch language')} onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}><Languages data-icon="inline-start" />{locale === 'en' ? t('Chinese') : t('English')}</Button>
+            <Button variant="outline" size="sm" className="max-[390px]:size-8 max-[390px]:px-0" aria-label={t('Switch language')} onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}>
+              <Languages data-icon="inline-start" /><span className="max-[390px]:hidden">{locale === 'en' ? '中文' : t('English')}</span>
+            </Button>
             <Button variant="outline" size="icon" aria-label={t('Refresh')} disabled={loading} onClick={() => void reload(true)}><RefreshCw className={loading ? 'animate-spin' : ''} /></Button>
             {!standaloneId ? <ManagerConfigurationDialog
               client={client}
@@ -3874,7 +3882,7 @@ function Dashboard() {
         </div>
       </header>
 
-      {!standaloneId ? <section className="border-b border-border/70 px-4 py-4 lg:px-6" aria-labelledby="overview-title">
+      {!standaloneId && view !== 'usage' ? <section className="border-b border-border/70 px-4 py-4 lg:px-6" aria-labelledby="overview-title">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -3906,7 +3914,7 @@ function Dashboard() {
             ) : (
               <>
                 <div><span className="mr-1.5 text-lg font-semibold tabular-nums">{activeSessions}</span><span className="text-muted-foreground">{t('Running')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-violet-600">{waitingHumans}</span><span className="text-muted-foreground">{t('Waiting for human')}</span></div>
+                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-violet-600">{waitingHumans}</span><span className="text-muted-foreground">{t('Needs input')}</span></div>
                 <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-rose-600">{failures}</span><span className="text-muted-foreground">{t('Failed')}</span></div>
               </>
             )}
@@ -3915,7 +3923,8 @@ function Dashboard() {
               {view !== 'timers' && searching
                 ? <LoaderCircle className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 animate-spin text-muted-foreground" />
                 : <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />}
-              <Input aria-label={t(searchLabel)} value={query} onChange={(event) => setQuery(event.target.value)} className="w-64 pr-3 pl-8 text-xs" placeholder={t(searchLabel)} />
+              <Input aria-label={t(searchLabel)} title={t(searchLabel)} value={query} onChange={(event) => setQuery(event.target.value)} className="w-64 pr-3 pl-8 text-xs"
+                placeholder={t(view === 'timers' || view === 'sandboxes' ? searchLabel : 'Search by text, ID or PR…')} />
             </div>
           </div>
         </div>
@@ -3931,7 +3940,7 @@ function Dashboard() {
         </div>
       ) : null}
 
-      {searchError ? (
+      {searchError && view !== 'usage' ? (
         <div className="px-4 pt-4 lg:px-6">
           <Alert variant="destructive">
             <Search />
@@ -3941,9 +3950,13 @@ function Dashboard() {
         </div>
       ) : null}
 
-      {!standaloneId ? <>
+      {!standaloneId && view === 'usage' ? (
+        <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">{t('Loading…')}</div>}>
+          <UsageDashboard key={apiUrl} client={client} onOpenRequirement={openRequirementDetail} />
+        </Suspense>
+      ) : !standaloneId ? <>
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-4 py-2.5 lg:px-6">
-        <Button variant="secondary" size="xs" title={workspace?.root}><FolderGit2 data-icon="inline-start" />{workspaceLabel}</Button>
+        <Button variant="secondary" size="xs" className="max-w-full" title={workspace?.root}><FolderGit2 data-icon="inline-start" /><span className="truncate">{workspaceLabel}</span></Button>
         <Button variant={provider === 'all' ? 'ghost' : 'secondary'} size="xs" className={provider === 'all' ? 'text-muted-foreground' : ''} onClick={cycleProvider}>{provider === 'all' ? t('All Agents') : providerLabel(provider)}</Button>
         <div className="flex items-center gap-1.5 text-muted-foreground">
           <Clock3 className="size-3.5" aria-hidden="true" />
@@ -3971,7 +3984,7 @@ function Dashboard() {
                 <section key={column.status} className="w-[300px]" aria-labelledby={`requirement-${column.status}`}>
                   <header className="mb-3 flex items-center gap-2 px-1">
                     <span className={`size-1.5 rounded-full ${column.tone}`} />
-                    <h2 id={`requirement-${column.status}`} className="text-xs font-semibold">{t(column.title)}</h2>
+                    <h2 id={`requirement-${column.status}`} title={column.status === 'waiting_confirmation' ? t('Awaiting confirmation') : undefined} className="text-xs font-semibold">{t(column.title)}</h2>
                     <span className="font-mono text-[10px] text-muted-foreground">{items.length}</span>
                   </header>
                   <div className="space-y-2.5">
@@ -4444,7 +4457,7 @@ function Dashboard() {
         onLoadTrace={loadRequirementAgentTrace}
       />
 
-      {!standaloneId ? <div className="fixed right-4 bottom-4 hidden items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] text-muted-foreground shadow-lg backdrop-blur sm:flex">
+      {!standaloneId && view !== 'usage' ? <div className="fixed right-4 bottom-4 hidden items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] text-muted-foreground shadow-lg backdrop-blur sm:flex">
         <Terminal className="size-3.5" />
         <span>{connection === 'online' ? t('Agent Manager online') : connection === 'reconnecting' ? t('Reconnecting') : t('Agent Manager offline')}</span>
         <span className={`size-1.5 rounded-full ${connection === 'online' ? 'bg-emerald-500' : connection === 'reconnecting' ? 'bg-amber-500' : 'bg-rose-500'}`} />

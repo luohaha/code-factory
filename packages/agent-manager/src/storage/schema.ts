@@ -76,6 +76,13 @@ export const schemaStatements = [
     finished_at TEXT,
     CHECK ((role = 'rd' AND session_id IS NOT NULL) OR (role = 'reviewer' AND session_id IS NULL))
   ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS agent_run_usage (
+    run_id TEXT PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
+    tokens_json TEXT NOT NULL,
+    snapshot_json TEXT
+  ) STRICT`,
+  `CREATE INDEX IF NOT EXISTS agent_runs_started ON agent_runs (started_at)`,
+  `CREATE INDEX IF NOT EXISTS agent_runs_session ON agent_runs (session_id)`,
   `CREATE TABLE IF NOT EXISTS manager_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL,

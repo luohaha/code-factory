@@ -2,6 +2,9 @@ import type {
   AgentProvider,
   AgentReasoningEffort,
   AgentRun,
+  RunUsage,
+  UsageRecord,
+  UsageProvider,
   AgentTraceEvent,
   AgentSession,
   ManagerEvent,
@@ -204,6 +207,9 @@ export interface AgentManagerStore {
   search(query: string, limit?: number): SearchResult[];
   listSessions(): AgentSession[];
   listRuns(requirementId?: string): AgentRun[];
+  saveRunUsage(runId: string, usage: RunUsage): void;
+  previousUsageSnapshot(runId: string, nativeSessionId: string): RunUsage['snapshot'];
+  listUsageRecords(since: string, until: string, provider?: UsageProvider): UsageRecord[];
   getRun(id: string): AgentRun | null;
   extendRunInputToSequence(runId: string, sequence: number): void;
   listAgentTrace(runId: string): AgentTraceEvent[];

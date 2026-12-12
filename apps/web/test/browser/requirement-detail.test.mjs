@@ -60,7 +60,7 @@ async function fixture(t, locale = 'en', colorScheme = 'light', mobile = false) 
   await page.goto(baseUrl);
   await page.getByRole('heading', { name: data.requirement.title, exact: true }).waitFor();
   const open = async (sessions = true) => {
-    await page.getByRole('button', { name: sessions ? (locale === 'zh-CN' ? '会话' : 'Sessions') : (locale === 'zh-CN' ? '需求' : 'Requirements'), exact: true }).click();
+    await page.getByRole('button', { name: sessions ? (locale === 'zh-CN' ? '会话' : 'Sessions') : (locale === 'zh-CN' ? '需求' : 'Board'), exact: true }).click();
     if (sessions) await page.getByRole('heading', { name: locale === 'zh-CN' ? 'RD Agent 会话' : 'RD Agent Sessions', exact: true }).waitFor();
     await page.getByRole('heading', { name: data.requirement.title, exact: true }).click();
     await page.getByRole('dialog').waitFor();
@@ -234,7 +234,7 @@ for (const [locale, theme, mobile] of [['en', 'light', false], ['zh-CN', 'dark',
       baseBranch: 'main', headBranch: 'feature', headSha: 'abc123', status: 'open',
       createdAt: data.requirement.createdAt, updatedAt: data.requirement.updatedAt };
     await emit(data.managerEvent('pull_request.created', { pullRequest: pr }));
-    await page.getByRole('button', { name: 'PR', exact: true }).click();
+    await page.getByRole('button', { name: locale === 'zh-CN' ? 'PR' : 'PRs', exact: true }).click();
     await page.getByText(pr.title, { exact: true }).waitFor();
     let release;
     const pendingResponse = new Promise((resolve) => { release = resolve; });
@@ -425,7 +425,7 @@ void test('requirement and session cards hide Run summaries and transient messag
     await card.waitFor();
     assert.doesNotMatch(await card.innerText(), /Process 1 new conversation message|Messages awaiting delivery|messages pending/);
   };
-  await page.getByRole('button', { name: 'Requirements', exact: true }).click();
+  await page.getByRole('button', { name: 'Board', exact: true }).click();
   await assertCleanCard();
 
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();

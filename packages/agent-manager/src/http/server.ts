@@ -191,6 +191,25 @@ export function createAgentManagerServer(manager: AgentManager, options: AgentMa
         sendJson(response, 200, manager.getConfiguration());
         return;
       }
+      if (request.method === 'GET' && url.pathname === '/api/usage/quotas') {
+        response.setHeader('cache-control', 'no-store');
+        sendJson(response, 200, await manager.usageQuotas());
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/usage/quotas/refresh') {
+        sendJson(response, 200, await manager.usageQuotas(true));
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/usage/statistics') {
+        const days = url.searchParams.get('days') ?? '7';
+        const provider = url.searchParams.get('provider') ?? undefined;
+        if (days !== '7' && days !== '30') throw new TypeError('days must be 7 or 30');
+        if (provider !== undefined && provider !== 'codex' && provider !== 'claude-code') {
+          throw new TypeError('provider must be codex or claude-code');
+        }
+        sendJson(response, 200, manager.usageStatistics(days === '7' ? 7 : 30, provider));
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/api/agent-models') {
         sendJson(response, 200, await manager.listAgentModels());
         return;

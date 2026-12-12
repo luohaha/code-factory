@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { claudeUsage } from './usage.js';
 
 import type {
   AgentAdapter,
@@ -287,6 +288,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // A task notification can finish its own turn without answering an RD prompt or reply.
             if (origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'task-notification'
               && !answered?.some((uuid: unknown) => uuid === initialMessageId || (typeof uuid === 'string' && pending.has(uuid)))) {
+              if (event.usage) io.emit({ kind: 'other', usage: event.usage, raw });
               betweenTurns = initialTurnComplete;
               checkForClose();
               return;
@@ -371,10 +373,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       return { kind: 'other', ...(traces.length > 0 ? { traces } : {}), raw };
     }
     if (type === 'result') {
+      const usage = claudeUsage(raw);
       const message = typeof raw.result === 'string' ? raw.result : undefined;
       const failed = raw.is_error === true || (typeof raw.subtype === 'string' && raw.subtype.startsWith('error'));
       return {
         kind: failed ? 'error' : 'completed',
+        ...(usage ? { usage } : {}),
         ...(nativeSessionId ? { nativeSessionId } : {}),
         ...(message ? { message } : {}),
         traces: [{

@@ -8,6 +8,9 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { normalizeRepositoryKey } from '../triggers/github/repository-key.js';
 import { ClaudeCodeAdapter } from '../runtime/adapters/claude-code.js';
 import { CodexAdapter } from '../runtime/adapters/codex.js';
+import { readCliQuota, type ReadQuota } from '../runtime/adapters/quota.js';
+import { QuotaService } from '../runtime/quota-service.js';
+import { runUsageRecorder, usageStatistics } from './usage.js';
 import type { AgentAdapter, NormalizedAgentTrace } from '../runtime/adapters/types.js';
 import type { AgentTrigger, AgentTriggerContext, AgentTriggerMessage } from '../triggers/agent-trigger.js';
 import {
@@ -64,6 +67,7 @@ import { MAX_MESSAGE_ATTACHMENT_BYTES } from './message-attachments.js';
 import { StoreConflictError, StoreNotFoundError } from '../storage/store.js';
 import type {
   AgentProvider,
+  UsageProvider,
   AgentModelCatalogSnapshot,
   AgentReasoningEffort,
   CreateRequirementInput,
@@ -114,6 +118,7 @@ export interface AgentManagerOptions {
   configurationFilePath?: string;
   agentCliInvocation?: CodeFactoryCliInvocation;
   modelCatalog?: AgentModelCatalogService;
+  readQuota?: ReadQuota;
 }
 
 export function defaultDatabasePath(workspaceRoot: string): string {
@@ -230,6 +235,7 @@ export class AgentManager extends EventEmitter {
   readonly #maxOutputBytes: number;
   readonly #agentCliBinDirectory: string | null;
   readonly #modelCatalog: AgentModelCatalogService;
+  readonly #quotas: QuotaService;
   readonly #activeRdRuns = new Map<string, ActiveRdRun>();
   readonly #pendingJevDecisions = new Set<AbortController>();
   readonly #agentTriggers = new Map<string, AgentTrigger>();
@@ -294,6 +300,7 @@ export class AgentManager extends EventEmitter {
     this.#agentCliBinDirectory = options.agentCliInvocation && this.databasePath !== ':memory:'
       ? installCodeFactoryCliLauncher(dirname(this.databasePath), options.agentCliInvocation)
       : null;
+    this.#quotas = new QuotaService(options.readQuota ?? ((provider, signal) => readCliQuota(this.workspaceRoot, provider, signal)));
     this.#modelCatalog = options.modelCatalog ?? new ModelCatalog({
       discoverers: [
         new CodexModelDiscoverer({ workspaceRoot: this.workspaceRoot }),
@@ -455,6 +462,14 @@ export class AgentManager extends EventEmitter {
     return this.#modelCatalog.getModels();
   }
 
+  async usageQuotas(refresh = false) {
+    return { providers: await this.#quotas.get(refresh) };
+  }
+
+  usageStatistics(days: 7 | 30, provider?: UsageProvider) {
+    return usageStatistics(this.#store, days, provider);
+  }
+
   async refreshAgentModels(): Promise<AgentModelCatalogSnapshot> {
     await this.#modelCatalog.refresh();
     return this.#modelCatalog.getModels();
@@ -466,6 +481,7 @@ export class AgentManager extends EventEmitter {
     this.#closed = true;
     for (const controller of this.#pendingJevDecisions) controller.abort();
     this.#modelCatalog.stop();
+    this.#quotas.stop();
     this.#pullRequestReconciler.stop();
     if (this.#retentionTimer) clearInterval(this.#retentionTimer);
     this.#retentionTimer = null;
@@ -1779,6 +1795,7 @@ export class AgentManager extends EventEmitter {
     });
 
     let lastReviewerMessage = '';
+    const recordUsage = runUsageRecorder(this.#store, started.run, null);
     const prompt = `Review GitHub PR ${pullRequest.url}`;
     const developerInstructions = [
       REVIEWER_DEVELOPER_INSTRUCTIONS,
@@ -1786,6 +1803,7 @@ export class AgentManager extends EventEmitter {
     ].filter(Boolean).join('\n\n');
     const onEvent = (event: import('../runtime/adapters/types.js').NormalizedAgentEvent) => {
       this.recordAgentTraces(requirement.id, requirement.session.id, runId, event.traces);
+      recordUsage(event.usage);
       if (!event.message || (event.kind !== 'message' && event.kind !== 'completed')) return;
       const body = event.message.trim();
       if (body) lastReviewerMessage = body;
@@ -1979,6 +1997,7 @@ export class AgentManager extends EventEmitter {
     });
 
     let lastAgentMessage = '';
+    const recordUsage = runUsageRecorder(this.#store, started.run, requirement.session.nativeSessionId);
     const onNativeSession = (nativeSessionId: string) => {
       if (this.#store.getRequirement(requirementId)?.session.nativeSessionId === nativeSessionId) return;
       this.#store.setNativeSessionId(started.session.id, nativeSessionId, new Date().toISOString());
@@ -1987,6 +2006,7 @@ export class AgentManager extends EventEmitter {
     };
     const onEvent = (event: import('../runtime/adapters/types.js').NormalizedAgentEvent) => {
       this.recordAgentTraces(requirementId, started.session.id, runId, event.traces);
+      recordUsage(event.usage);
       if (!event.message || (event.kind !== 'message' && event.kind !== 'completed')) return;
       const body = event.message.trim();
       if (!body || body === lastAgentMessage) return;
