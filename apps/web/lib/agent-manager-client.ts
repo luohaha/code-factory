@@ -4,6 +4,37 @@ import { DEFAULT_AGENT_MANAGER_URL, normalizeManagerUrl } from './agent-manager-
 export { DEFAULT_AGENT_MANAGER_URL, defaultManagerUrlForLocation, normalizeManagerUrl } from './agent-manager-url.ts';
 
 export type AgentProvider = 'codex' | 'claude-code' | 'native-agent';
+export type UsageProvider = Exclude<AgentProvider, 'native-agent'>;
+
+export interface ProviderQuotaDto {
+  provider: UsageProvider;
+  windows: Array<{ minutes: number; usedPercent: number; resetsAt: string | null }>;
+  refreshedAt: string | null;
+  status: 'available' | 'unavailable' | 'stale';
+}
+
+interface TokenCounts {
+  runs: number;
+  recorded: number;
+  input: number;
+  output: number;
+  cached: number | null;
+}
+
+interface UsageBreakdown extends TokenCounts {
+  key: string;
+  label: string | null;
+  provider?: UsageProvider;
+}
+
+export interface UsageStatisticsDto {
+  timeZone: string;
+  total: TokenCounts;
+  daily: Array<TokenCounts & { date: string }>;
+  requirements: UsageBreakdown[];
+  roles: UsageBreakdown[];
+  models: UsageBreakdown[];
+}
 export type AgentReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export interface AgentConfiguration {
   provider: AgentProvider;
@@ -312,6 +343,16 @@ export class AgentManagerClient {
 
   listAgentModels(): Promise<AgentModelCatalogDto> {
     return this.request('/api/agent-models');
+  }
+
+  usageQuotas(refresh = false): Promise<{ providers: ProviderQuotaDto[] }> {
+    return refresh ? this.request('/api/usage/quotas/refresh', { method: 'POST' }) : this.request('/api/usage/quotas');
+  }
+
+  usageStatistics(days: 7 | 30, provider: UsageProvider | 'all'): Promise<UsageStatisticsDto> {
+    const query = new URLSearchParams({ days: String(days) });
+    if (provider !== 'all') query.set('provider', provider);
+    return this.request(`/api/usage/statistics?${query}`);
   }
 
   refreshAgentModels(): Promise<AgentModelCatalogDto> {

@@ -36,6 +36,12 @@ Each requirement has its own persistent agent session. You can [steer the agent]
 
 [Diagram source (Mermaid)](docs/assets/brand/code-factory-overview.mmd)
 
+### Usage
+
+Open **Usage** to check Codex and Claude Code subscription limits and reset times. Compare the last 7 or 30 days of recorded tokens by requirement, model, or role. The page counts retained runs from this Manager and shows how many reported usage. Recording starts with the upgrade.
+
+Use **Refresh** in the top bar to update both quotas and token statistics without changing your filters. **Refresh quotas** updates only the account limits.
+
 ### Bring Your Own Harness
 
 Code Factory launches your locally installed Codex or Claude Code CLI in the requirement's workspace. Each CLI uses its own discovery rules to load your settings, skills, and enabled memory, so those capabilities carry over to tasks started from Code Factory.

@@ -49,6 +49,9 @@ The service listens only on the loopback interface by default and currently has 
 | DELETE | /api/native-auth/profiles/:id | Remove an unused API profile |
 | GET | /api/agent-models | Read cached Codex, Claude Code, and Native Agent model options |
 | POST | /api/agent-models/refresh | Refresh provider model options immediately |
+| GET | /api/usage/quotas | Read account quota windows for the headless providers |
+| POST | /api/usage/quotas/refresh | Refresh both providers' quota windows |
+| GET | /api/usage/statistics | Read retained Codex and Claude Code Run token aggregates |
 | GET | /api/sandboxes | List Default workspace, named local workspaces, and E2B sandboxes |
 | POST | /api/sandboxes | Create a named local workspace or provision/attach E2B |
 | PATCH | /api/sandboxes/:id | Update a named local workspace or E2B sandbox |
@@ -453,6 +456,56 @@ Returns one Requirement with its current RD Session. Returns 404 Not Found for a
 Returns all RD Sessions.
 
 Success: 200 OK with {"items": AgentSession[]}.
+
+### GET /api/usage/quotas
+
+Returns HTTP 200 with `{ providers: ProviderQuota[] }`. The Manager queries the local CLIs concurrently and caches results in memory for 60 seconds. Account windows follow the provider's reset schedule and can include activity outside Code Factory. The response excludes credentials, account identifiers and raw CLI output.
+
+~~~ts
+interface ProviderQuota {
+  provider: 'codex' | 'claude-code';
+  status: 'available' | 'unavailable' | 'stale';
+  refreshedAt: string | null;
+  windows: Array<{ minutes: number; usedPercent: number; resetsAt: string | null }>;
+}
+~~~
+
+Times are ISO 8601 strings. A 7-day window has 10080 minutes, a 5-hour window has 300. Each window reports a percentage from 0 to 100. Missing windows have no implied value. An unavailable provider has an empty list and a null timestamp. A failed query may return the last snapshot as `stale` with its original timestamp. Discard expired values when displaying the current window.
+
+### POST /api/usage/quotas/refresh
+
+Bypasses the cache and returns the same response as GET. No request body is needed. Concurrent requests share the same in-flight query.
+
+### GET /api/usage/statistics
+
+Accepts optional `days=7` (default) or `days=30` and optional `provider=codex` or `provider=claude-code`. Omitting the provider includes both. Invalid values return HTTP 400. The time range includes today and the preceding calendar days in the Manager's local time zone. Each Run contributes to its start date, including any observations received while still running.
+
+~~~ts
+interface Counts {
+  runs: number;
+  recorded: number;
+  input: number;
+  output: number;
+  cached: number | null;
+}
+interface Group extends Counts {
+  key: string;
+  label: string | null;
+  provider?: 'codex' | 'claude-code';
+}
+interface UsageStatistics {
+  timeZone: string;
+  total: Counts;
+  daily: Array<Counts & { date: string }>;
+  requirements: Group[];
+  models: Group[];
+  roles: Group[];
+}
+~~~
+
+HTTP 200 returns `UsageStatistics`. The total and chronological daily rows (YYYY-MM-DD) count every matching retained Run in `runs`. Only the `recorded` Runs with token observations contribute to token sums and rankings. Zero recorded Runs means no token data. Counts can be partial for interrupted or resumed Runs. Add input and output for total tokens. Cached reads are a subset of input and are null when any included reading lacks that detail.
+
+Groups are ranked by descending total tokens. Requirement keys are IDs and cancelled Requirements have a null label. Role keys are `rd` and `reviewer`. Model keys are opaque and scoped to the returned provider, with a null label for an unknown model. A Run using several models counts once for each model and once in the overall total.
 
 ### GET /api/runs
 

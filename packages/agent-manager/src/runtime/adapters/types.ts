@@ -3,6 +3,7 @@ import type {
   AgentReasoningEffort,
   AgentTraceKind,
   AgentTraceStatus,
+  ModelTokens,
 } from '../../core/types.js';
 
 export interface AgentInvocation {
@@ -48,6 +49,17 @@ export interface StreamingAgentInvocation extends AgentInvocation {
 }
 
 export interface NormalizedAgentEvent {
+  usage?: {
+    /** Restored session totals, or 'process' when counters never carry across invocations. */
+    baseline?: ModelTokens[] | 'process';
+    /** Per-model increments since the previous result, independent of session history. */
+    increments?: ModelTokens[];
+    /** Native session totals, possibly spread across several models. */
+    snapshot?: ModelTokens[];
+    /** Per-turn counts when the full snapshot cannot be differenced. */
+    turn?: ModelTokens;
+    id?: string;
+  };
   kind: 'session_started' | 'message' | 'completed' | 'error' | 'other';
   nativeSessionId?: string;
   message?: string;

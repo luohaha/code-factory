@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { claudeUsage } from './usage.js';
 
 import type {
   AgentAdapter,
@@ -15,11 +16,10 @@ const FOLLOW_UP_START_TIMEOUT_MS = 10_000;
 const TASK_REFRESH_TIMEOUT_MS = 5_000;
 const IDLE_GRACE_MS = 500;
 
-// Claude Code 2.1.239+ publishes the current background task set after a repeated initialize.
-function canRefreshBackgroundTasks(version: unknown): boolean {
-  if (typeof version !== 'string') return false;
-  const [major = 0, minor = 0, patch = 0] = version.split('.').map(Number);
-  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 239)));
+function claudeCodeAtLeast(version: unknown, major: number, minor: number, patch: number): boolean | undefined {
+  const match = typeof version === 'string' && /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version);
+  if (!match) return undefined;
+  return (Number(match[1]) - major || Number(match[2]) - minor || Number(match[3]) - patch) >= 0;
 }
 
 function assistantText(value: unknown): string | undefined {
@@ -230,7 +230,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             if (raw.type === 'system' && raw.subtype === 'init' && typeof raw.session_id === 'string' && raw.parent_tool_use_id == null) {
               sessionId ??= raw.session_id;
               if (raw.session_id === sessionId) {
-                canRefreshTasks = canRefreshBackgroundTasks(raw.claude_code_version);
+                // Claude Code 2.1.239+ publishes the current task set after a repeated initialize.
+                canRefreshTasks = claudeCodeAtLeast(raw.claude_code_version, 2, 1, 239) ?? false;
                 followUpStarted();
               }
             }
@@ -287,6 +288,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // A task notification can finish its own turn without answering an RD prompt or reply.
             if (origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'task-notification'
               && !answered?.some((uuid: unknown) => uuid === initialMessageId || (typeof uuid === 'string' && pending.has(uuid)))) {
+              if (event.usage) io.emit({ kind: 'other', usage: event.usage, raw });
               betweenTurns = initialTurnComplete;
               checkForClose();
               return;
@@ -352,8 +354,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const type = typeof raw.type === 'string' ? raw.type : '';
     const nativeSessionId = typeof raw.session_id === 'string' ? raw.session_id : undefined;
     if (type === 'system' && raw.subtype === 'init') {
+      // Earlier print-mode CLIs reset modelUsage to zero even when resuming a session.
+      const resetsUsage = raw.parent_tool_use_id == null && claudeCodeAtLeast(raw.claude_code_version, 2, 1, 277) === false;
       return {
         kind: 'session_started',
+        ...(resetsUsage ? { usage: { baseline: 'process' } } : {}),
         ...(nativeSessionId ? { nativeSessionId } : {}),
         traces: [{ kind: 'lifecycle', status: 'started', title: 'Native session started', nativeType: `${type}.init` }],
         raw,
@@ -374,10 +379,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       return { kind: 'other', ...(traces.length > 0 ? { traces } : {}), raw };
     }
     if (type === 'result') {
+      const usage = claudeUsage(raw);
       const message = typeof raw.result === 'string' ? raw.result : undefined;
       const failed = raw.is_error === true || (typeof raw.subtype === 'string' && raw.subtype.startsWith('error'));
       return {
         kind: failed ? 'error' : 'completed',
+        ...(usage ? { usage } : {}),
         ...(nativeSessionId ? { nativeSessionId } : {}),
         ...(message ? { message } : {}),
         traces: [{

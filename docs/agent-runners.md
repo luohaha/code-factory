@@ -78,6 +78,17 @@ The configuration dialog's **Update model list** button also runs discovery imme
 
 Discovery results are cached in memory. Provider failures retain the previous list and mark it stale instead of affecting Agent execution. The HTTP catalog continues to include the CLI-default choice separately, and the execution API remains compatible with explicit custom model strings supplied by non-dashboard clients.
 
+### Subscription windows and token accounting
+
+The dashboard reads quota windows through separate, short-lived CLI processes. Codex App Server accepts [`account/rateLimits/read`](https://developers.openai.com/codex/app-server/). The Manager identifies each window by its duration, since the weekly limit can be the only window. For Claude Code the Manager sends `initialize` followed by the [`get_usage` control request](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md) in safe mode with streaming print output and no session persistence. Neither query sends a prompt. The Manager limits each response stream to 2 MiB and 12 seconds. Only normalized percentages, durations and reset times leave the adapter. A missing CLI, unsupported version or authentication method can make limits unavailable.
+
+The existing Run event channel also carries optional token observations.
+
+- Codex RD uses the active turn's `thread/tokenUsage/updated` totals. On resume, restored thread counters received before the turn starts replace the saved baseline so intervening external turns are excluded. If the CLI omits those counters, the saved baseline cannot distinguish external work. A [`model/rerouted` event](https://learn.chatgpt.com/docs/app-server#turn-events) on the active turn attributes subsequent increments to `toModel`. The one-shot fallback and Reviewer read `turn.completed.usage`. Cache reads already count toward input and reasoning tokens already count toward output.
+- Claude Code prefers `result.model_usage_since_last_result` for per-model increments, including subagents. This excludes external turns on the same session. An empty map means no new usage. Input includes uncached input, cache reads and cache writes. Background task results can report usage without acknowledging pending user messages.
+- The Manager retains the full Claude Code `result.modelUsage` snapshot for results that lack valid increments. In that case it calculates differences, which can include external turns. The initialization event's `claude_code_version` determines [whether counters persist on resume](https://code.claude.com/docs/en/agent-sdk/cost-tracking#accumulate-costs-across-multiple-calls). Before 2.1.277, each process starts at zero and leaves any previous persistent snapshot intact for a later upgrade. For 2.1.277 and newer, or when the version is unknown, the Manager uses the saved session baseline when available. A turn's `usage` supplies a final fallback that can omit subagent work.
+- The collector checks result IDs when provided and saves counts even if the Run later fails or stops. On resume without a baseline, the first cumulative report establishes one. Earlier work and activity after the last report can be missing. Recorded counts can therefore be partial. Usage observations have no effect on the delivery cursor.
+
 ### RD control-plane CLI
 
 RD Agents use self-describing commands instead of constructing Agent API requests in their prompts:
