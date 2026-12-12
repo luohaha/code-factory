@@ -300,7 +300,7 @@ for (const provider of ['codex', 'claude-code'] as const) {
   });
 }
 
-test('Claude steers during a result-first background task and resumes ordered replies after EOF', { timeout: 8_000 }, async (t) => {
+test('Claude steers across a result-first task and its successor, then resumes ordered replies after EOF', { timeout: 8_000 }, async (t) => {
   const script = String.raw`
     const assert = require('node:assert/strict');
     const { createInterface } = require('node:readline');
@@ -318,13 +318,28 @@ test('Claude steers during a result-first background task and resumes ordered re
         emit({ type: 'control_response', response: { request_id: frame.request_id, subtype: 'success' } });
         snapshot();
       } else if (frame.message.content.includes('LIVE_REPLY')) {
-        assert.ok(tasks.length);
+        assert.equal(tasks[0]?.task_id, 'running-build');
+        result(frame.uuid);
+        emit({ type: 'system', subtype: 'task_notification', task_id: 'running-build', status: 'completed' });
+        tasks = [];
+        snapshot();
+        emit({ type: 'system', subtype: 'session_state_changed', state: 'running' });
+        console.log('handling-notification');
+      } else if (frame.message.content.includes('DURING_NOTIFICATION')) {
+        assert.equal(tasks.length, 0);
+        tasks = [{ task_id: 'second-build' }];
+        snapshot();
+        emit({ type: 'result', subtype: 'success', origin: { kind: 'task-notification' }, user_message_uuid: frame.uuid });
+        emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+        console.log('second-started');
+      } else if (frame.message.content.includes('DURING_SECOND')) {
+        assert.equal(tasks[0]?.task_id, 'second-build');
         result(frame.uuid);
         tasks = [];
         snapshot();
       } else {
         if (resumed) assert.match(frame.message.content, /AFTER_EOF_ONE[\s\S]*AFTER_EOF_TWO/);
-        emit({ type: 'system', subtype: 'init', claude_code_version: '2.1.332' });
+        emit({ type: 'system', subtype: 'init', claude_code_version: '2.1.335' });
         result(frame.uuid);
       }
     });
@@ -343,11 +358,21 @@ test('Claude steers during a result-first background task and resumes ordered re
   });
   await ready;
   const run = manager.listRuns(requirement.id)[0]!;
-  const eof = new Promise<void>((resolve) => manager.on('output', ({ line }) => {
-    if (line === 'input-ended') resolve();
+  const marker = (name: string) => new Promise<void>((resolve) => manager.on('output', ({ line }) => {
+    if (line === name) resolve();
   }));
-  const live = manager.postHumanMessage(requirement.id, 'LIVE_REPLY');
+  const notification = marker('handling-notification');
+  manager.postHumanMessage(requirement.id, 'LIVE_REPLY');
+  await notification;
+  const second = marker('second-started');
+  const handoff = manager.postHumanMessage(requirement.id, 'DURING_NOTIFICATION');
+  await second;
+  assert.equal(manager.listRuns(requirement.id)[0]?.inputToSequence, handoff.message.sequence);
+  assert.equal(manager.getRequirement(requirement.id)?.session.lastConsumedMessageSequence, 0);
+  const eof = marker('input-ended');
+  const live = manager.postHumanMessage(requirement.id, 'DURING_SECOND');
   await eof;
+  assert.equal(requests.length, 1);
   assert.equal(manager.listRuns(requirement.id)[0]?.inputToSequence, live.message.sequence);
   assert.deepEqual(closes, [{ requirementId: requirement.id, sessionId: requirement.session.id, runId: run.id,
     provider: 'claude-code', reason: 'tasks_drained', unconfirmedBatches: 0 }]);
