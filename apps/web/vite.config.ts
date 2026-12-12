@@ -15,6 +15,8 @@ const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === 'seatbelt';
 const localBindingConfig = {
   main: 'vinext/server/fetch-handler',
   compatibility_flags: ['nodejs_compat'],
+  // Agent Manager packages the entire worker output, including any source maps.
+  upload_source_maps: false,
   d1_databases: d1
     ? [
         {
