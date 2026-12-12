@@ -163,6 +163,15 @@ Before a release, follow the additional audit, version, changelog, and package-c
 
 ## Dashboard development dependency audit
 
-The dashboard's October 2026 dependency refresh reduced `npm audit` from 21 findings (3 critical, 15 high, 3 moderate) to 10 high findings. `npm audit --omit=dev` reports zero production findings. The refresh updates Vinext, the Cloudflare Vite plugin, Wrangler, workers types, oxfmt, and shadcn; it also refreshes compatible transitive packages. Vite itself has no finding in the audit. The remaining 10 entries all trace to the same [unpatched `braces` stack exhaustion advisory](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm); npm counts each affected package in the dependency chain. The paths are `vinext` → `vite-plugin-commonjs` → `vite-plugin-dynamic-import` → `fast-glob` → `micromatch` → `braces`, and `shadcn` → `fast-glob` / `ts-morph` / `@shadcn/registry` → `micromatch` → `braces`. The dashboard imports `shadcn/tailwind.css`, so removing the CLI package is not a drop-in fix. Recheck these paths when `braces`, `fast-glob`, Vinext, or shadcn publish a compatible fix; do not use npm's suggested downgrades to older Vinext or shadcn releases.
+Run `npm audit` in `apps/web` after `npm ci` to include the tools that build and serve the dashboard during development. The [release audit](releasing.md#release-checklist) checks production dependencies in both packages. It skips development tools and does not inspect generated bundles.
 
-The dashboard overrides `sharp` to `0.35.5` and `fflate` to `0.7.5` because current Miniflare and Satori releases still select vulnerable patch versions. Both overrides stay within their existing release lines. Remove each override once its parent selects a patched version, then rerun `npm ci`, the dashboard checks above, and `npm audit`.
+The December 2026 refresh cleared 19 development findings (1 critical, 10 high, 8 moderate). npm counts affected parents as well as vulnerable packages. The earlier [braces advisory](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) was withdrawn in October.
+
+| Dependency path | Exposure and resolution |
+| --- | --- |
+| `shadcn` → Execa (directly and via dotenvx) or MCP SDK → `cross-spawn` | The [critical issue](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) requires untrusted arguments to a Windows batch command. Both Execa paths now use `7.1.2`. The dashboard imports only the CLI package's `shadcn/tailwind.css`. |
+| `shadcn` → MCP SDK, registry, dotenvx and ts-morph | The new MCP server drops the old SDK's Express and Hono dependencies. The updated CLI tree includes patched Zod, `systeminformation` and minimatch versions. |
+| `vite` (direct) | Development and browser tests run a Vite server. Version `8.3.3` fixes the [Windows editor launch issue](https://github.com/advisories/GHSA-587h-7wmj-h5pm) and development server file access issues. |
+| `@cloudflare/vite-plugin` and `wrangler` → Miniflare | The local Workers runtime and plugin now use `ws@8.23.1`. Miniflare and the shadcn CLI share `undici@7.30.2`. |
+
+Miniflare now pins `sharp@0.35.5` directly. Keep the `fflate@0.7.5` override until Satori stops pinning `0.7.3`, then rerun the dashboard checks and both audits.
