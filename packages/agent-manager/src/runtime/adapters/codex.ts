@@ -217,11 +217,12 @@ export class CodexAdapter implements AgentAdapter {
           const written = rpc('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId, input: codexInput(steering) }, (response) => {
             const error = record(response.error);
             if (!error) return;
-            if (pending.delete(clientUserMessageId)) io.steeringFailed?.();
-            if (error.code === -32601) canSteer = false;
+            const unsupported = error.code === -32601;
+            if (unsupported) canSteer = false;
+            if (pending.delete(clientUserMessageId)) io.steeringFailed?.(unsupported ? 'unsupported' : 'rejected');
           });
           if (written) pending.set(clientUserMessageId, delivered);
-          else io.steeringFailed?.();
+          else io.steeringFailed?.('unwritten');
         };
         const setTurnReady = (id: string) => {
           if (turnId) return;
@@ -280,6 +281,10 @@ export class CodexAdapter implements AgentAdapter {
               io.write({ method: 'initialized', params: {} });
               openThread();
             });
+          },
+          dispose: () => {
+            // Startup can fail before queued replies reach turn/steer.
+            if (queued.length) io.steeringFailed?.('unwritten');
           },
           steer: (steering, delivered) => {
             if (completed) return 'defer';

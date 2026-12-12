@@ -20,7 +20,7 @@ function protocolFixture(invocation: StreamingAgentInvocation) {
     },
     emit: (event) => { events.push(event); },
     initialInputDelivered: () => { inputEvents.push('initial'); },
-    steeringFailed: () => { inputEvents.push('failed'); },
+    steeringFailed: (reason) => { inputEvents.push(reason); },
     endInput: (reason) => { closeReasons.push(reason); },
     complete: () => {},
     fail: (message) => { failures.push(message); },
@@ -96,7 +96,7 @@ test('Codex sends startup replies in order when the turn notification precedes t
   assert.deepEqual(steers, ['first', 'second']);
   assert.deepEqual(inputEvents, ['initial']);
   receive({ id: writes.at(-1)!.id, error: { code: -32602, message: 'No active turn' } });
-  assert.deepEqual(inputEvents, ['initial', 'failed']);
+  assert.deepEqual(inputEvents, ['initial', 'rejected']);
 });
 
 test('Claude closes stdin after a bounded wait if an unanswered reply never starts another turn', (t) => {

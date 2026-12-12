@@ -1677,7 +1677,7 @@ export class AgentManager extends EventEmitter {
     if (!messages.length) return;
     const text = this.formatRdMessages(messages);
     if (text.length > MAX_HANDOFF_PENDING_CHARS) {
-      this.retryOversizedSteering(requirement, active);
+      this.restartIfHeadlessInputOpen(requirement, active);
       return;
     }
     if (text.length > available) return; // The next confirmation will retry this message.
@@ -1714,7 +1714,8 @@ export class AgentManager extends EventEmitter {
     else this.abortRdRun(requirement, active);
   }
 
-  private retryOversizedSteering(requirement: RequirementWithSession, active: ActiveRdRun): void {
+  private restartIfHeadlessInputOpen(requirement: RequirementWithSession, active: ActiveRdRun): void {
+    if (active.controller.signal.aborted || active.checkingHeadlessInput) return;
     if (!active.checkHeadlessInput) {
       this.abortRdRun(requirement, active);
       return;
@@ -2104,8 +2105,13 @@ export class AgentManager extends EventEmitter {
             unconfirmedBatches: activeRun.unconfirmedSteering.size,
           });
         },
-        onStreamingWriteFailed: () => {
-          if (activeRun.unconfirmedSteering.size > 0) activeRun.resumeAfterInputClosed = true;
+        onStreamingWriteFailed: (reason) => {
+          if (!activeRun.unconfirmedSteering.size) return;
+          if (reason === 'unsupported' && !activeRun.streamingInputClosed) {
+            this.restartIfHeadlessInputOpen(requirement, activeRun);
+          } else {
+            activeRun.resumeAfterInputClosed = true;
+          }
         },
         onStreamingFallback: () => {
           activeRun.streamingInputClosed = false;

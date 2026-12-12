@@ -39,9 +39,17 @@ const codexFixture = String.raw`
       reply(id, { thread: { id: 'test-thread' } });
     }
     if (method === 'turn/start') {
+      const prompt = params.input[0].text;
+      if (!resumed && prompt.includes('FAIL_START')) {
+        emit({ id, error: { code: -32603, message: 'Cannot start turn' } });
+        return;
+      }
+      if (!resumed && prompt.includes('HOLD_START')) {
+        console.log('waiting-for-turn');
+        return;
+      }
       reply(id, { turn: { id: 'test-turn' } });
       notify('turn/started', { turn: { id: 'test-turn' } });
-      const prompt = params.input[0].text;
       if (prompt.includes('RESUME_AFTER_STOP')) {
         assert.ok(resumed);
         assert.match(prompt, /START_BEFORE_STOP[\s\S]*CHANGE_BEFORE_STOP[\s\S]*RESUME_AFTER_STOP/);
@@ -49,11 +57,18 @@ const codexFixture = String.raw`
       } else if (prompt.includes('COMPLETE_BEFORE_REPLY')) {
         complete();
         setTimeout(() => {}, 400);
+      } else if (resumed && /FAIL_START|\[Human #2\]\nY|MISSING_STEER/.test(prompt)) {
+        complete();
       } else if (prompt.includes('LATE_CORRECTION') || prompt.includes('The complete body of this pending message')) complete();
       else item('started', { id: 'tool', type: 'commandExecution', command: 'sleep' });
     }
     if (method === 'turn/steer') {
       assert.equal(params.expectedTurnId, 'test-turn');
+      if (params.input[0].text.includes('MISSING_STEER')) {
+        if (params.input[0].text.includes('CLOSED')) complete();
+        emit({ id, error: { code: -32601, message: 'Method not found' } });
+        return;
+      }
       if (params.input[0].text.includes('CHANGE_BEFORE_STOP')) {
         reply(id, { turnId: 'test-turn' });
         return;
@@ -236,6 +251,89 @@ function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: stri
   });
   const execution = manager.runRequirement(requirement.id, initialMessage);
   return { manager, requirement, ready, execution, requests, workspaceRoot };
+}
+
+function waitForConsumption(manager: AgentManager, requirementId: string, sequence: number): Promise<void> {
+  return new Promise((resolve) => {
+    const onEvent = (event: ManagerEvent) => {
+      if (event.type !== 'run.succeeded' || event.requirementId !== requirementId
+        || manager.getRequirement(requirementId)!.session.lastConsumedMessageSequence < sequence) return;
+      manager.off('event', onEvent);
+      resolve();
+    };
+    manager.on('event', onEvent);
+  });
+}
+
+for (const units of [11_986, 11_988]) {
+  test(`Codex retries a startup reply after turn/start fails with ${units} initial units`, { timeout: 8_000 }, async (t) => {
+    const initialMessage = 'FAIL_START'.padEnd(units - '[Human #1]\n'.length, 'x');
+    const { manager, requirement: { id }, requests, execution } = fixture(t, 'codex', codexFixture, { initialMessage });
+    const reply = manager.postHumanMessage(id, 'Y').message;
+    assert.throws(() => manager.interruptRdRun(id, 'steer'), /no newer input/);
+    const consumed = waitForConsumption(manager, id, reply.sequence);
+    const failed = await execution;
+    assert.equal(failed.session.lastConsumedMessageSequence, 0);
+    assert.equal(failed.session.pendingMessageCount, 2);
+    assert.equal(requests.length, 2);
+    await consumed;
+    // The initial prompt joins messages with two newlines. Separate Steering writes need no separator.
+    const ranges = units === 11_986 ? [[1, 2]] : [[1, 1], [2, 2]];
+    assert.deepEqual(manager.listRuns(id).reverse().map((run) => [run.status, run.inputFromSequence, run.inputToSequence]),
+      [['failed', 1, 1], ...ranges.map(([from, to]) => ['succeeded', from, to])]);
+    const replay = requests.slice(1).map((request) => request.invocation.input).join('\n');
+    assert.ok(replay.includes(initialMessage));
+    assert.match(replay, /FAIL_START[\s\S]*\[Human #2\]\nY/);
+    assert.deepEqual(manager.listMessages(id).filter((m) => m.author === 'human').map((m) => m.sequence), [1, 2]);
+  });
+}
+
+test('Stop suppresses retry of a reply queued before Codex starts the turn', { timeout: 8_000 }, async (t) => {
+  const { manager, requirement: { id }, requests, execution, ready } = fixture(t, 'codex', codexFixture, {
+    initialMessage: 'HOLD_START', readyMarker: 'waiting-for-turn',
+  });
+  await ready;
+  manager.postHumanMessage(id, 'Queued correction');
+  manager.interruptRdRun(id, 'stop');
+  const stopped = await execution;
+  assert.equal(stopped.session.autoResumePaused, true);
+  assert.equal(stopped.session.lastConsumedMessageSequence, 0);
+  assert.equal(stopped.session.pendingMessageCount, 2);
+  assert.equal(requests.length, 1);
+});
+
+for (const { action, closed, anotherReply } of [
+  { action: 'cancels a writable turn immediately' },
+  { action: 'replays another correction in order', anotherReply: true },
+  { action: 'defers after completion', closed: true },
+]) {
+  test(`Codex missing turn/steer ${action}`, { timeout: 8_000 }, async (t) => {
+    const { manager, requirement: { id }, requests, execution, ready } = fixture(t, 'codex', codexFixture, {
+      initialMessage: 'Original work',
+    });
+    await ready;
+    const rejected = new Promise<void>((resolve) => manager.on('output', ({ line }) => {
+      if (line.includes('Method not found')) resolve();
+    }));
+    const correction = manager.postHumanMessage(id, closed ? 'MISSING_STEER CLOSED' : 'MISSING_STEER').message;
+    await rejected;
+    const last = anotherReply ? manager.postHumanMessage(id, 'Second correction').message : correction;
+    const consumed = waitForConsumption(manager, id, last.sequence);
+    const first = await execution;
+    assert.equal(first.session.lastConsumedMessageSequence, closed ? 1 : 0);
+    assert.equal(manager.listRuns(id).at(-1)?.status, closed ? 'succeeded' : 'cancelled');
+    await consumed;
+    assert.equal(requests.length, 2);
+    const replay = requests[1]!.invocation.input;
+    if (closed) {
+      assert.doesNotMatch(replay, /Original work/);
+      assert.match(replay, /MISSING_STEER CLOSED/);
+    } else {
+      assert.match(replay, /Original work[\s\S]*MISSING_STEER/);
+      if (anotherReply) assert.match(replay, /MISSING_STEER[\s\S]*Second correction/);
+    }
+    assert.equal(manager.getRequirement(id)!.session.pendingMessageCount, 0);
+  });
 }
 
 test('Codex automatically steers attachment-only and repeated replies into one RD Run', { timeout: 8_000 }, async (t) => {

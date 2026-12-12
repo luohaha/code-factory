@@ -1,6 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 
-import type { AgentAdapter, AgentInvocation, NormalizedAgentEvent, ProtocolInputCloseReason, SendSteering, StreamingAgentInvocation } from './adapters/types.js';
+import type {
+  AgentAdapter, AgentInvocation, NormalizedAgentEvent, ProtocolInputCloseReason,
+  SendSteering, SteeringFailureReason, StreamingAgentInvocation,
+} from './adapters/types.js';
 import type { RunOutcome } from '../core/types.js';
 
 const MIN_STREAMING_FRAME_LIMIT_BYTES = 8 * 1024 * 1024;
@@ -24,7 +27,7 @@ export interface ProcessRunRequest {
   onSteeringReady?: (send: SendSteering, checkInput?: () => Promise<boolean>) => void;
   onInitialInputDelivered?: () => void;
   onStreamingInputClosed?: (reason?: StreamingInputCloseReason) => void;
-  onStreamingWriteFailed?: () => void;
+  onStreamingWriteFailed?: (reason?: SteeringFailureReason) => void;
   onStreamingFallback?: () => void;
 }
 
@@ -284,7 +287,7 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
         },
         emit: emitEvent,
         initialInputDelivered: () => request.onInitialInputDelivered?.(),
-        steeringFailed: () => request.onStreamingWriteFailed?.(),
+        steeringFailed: (reason) => request.onStreamingWriteFailed?.(reason),
         endInput: (reason) => {
           notifyStreamingInputClosed(reason ?? 'protocol_end');
           if (child.stdin.writable) child.stdin.end();
@@ -336,7 +339,7 @@ export class HeadlessProcessRunner implements AgentProcessRunner {
       });
       child.stdin.on('error', () => {
         notifyStreamingInputClosed('stdin_error');
-        if (streaming && !settled) request.onStreamingWriteFailed?.();
+        if (streaming && !settled) request.onStreamingWriteFailed?.('unwritten');
       });
       child.stdin.once('close', () => notifyStreamingInputClosed('stdin_closed'));
 
