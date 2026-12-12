@@ -6,9 +6,15 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-12
+
 ### Fixed
 
-- Fix npm 12 upgrades from a cached Code Factory installation that failed with `EALLOWREMOTE` while fetching `yallist`.
+- Fix npm 12 upgrades from cached Code Factory 0.2.17 and 0.2.18 installations that could fail with `EALLOWREMOTE` while fetching `yallist`. You can keep `allow-remote=none` and reuse the existing npx cache.
+
+### Security
+
+- Update Vite, shadcn and the Cloudflare development tools to address [dashboard development dependency advisories](docs/development.md#dashboard-development-dependency-audit).
 
 ## [0.2.18] - 2026-12-12
 

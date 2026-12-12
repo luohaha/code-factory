@@ -25,7 +25,9 @@ On first start, Agent Manager creates a workspace-scoped configuration file at `
 
 ### npm 12 reports EALLOWREMOTE for yallist
 
-If an upgrade from a cached install to 0.2.18 fails while fetching `yallist`, specify the exact package version. This uses a separate npx cache entry and leaves the running daemon and npm settings intact.
+Code Factory 0.2.19 fixes this error when upgrading from a cached 0.2.17 or 0.2.18 installation. Once 0.2.19 or later is available as `latest`, retry the [standard npx command](#start-from-npm) without clearing the cache or changing `allow-remote=none`.
+
+If you need to stay on 0.2.18, specify the exact package version. This uses a separate npx cache entry and leaves the running daemon and npm settings intact.
 
 ~~~bash
 npx --package @luoyixin/code-factory@0.2.18 code-factory-agent-manager status
