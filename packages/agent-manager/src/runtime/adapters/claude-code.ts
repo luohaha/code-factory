@@ -135,7 +135,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         let canRefreshTasks = false;
         let taskRefresh: { id: string; acknowledged: boolean } | undefined;
         let sessionBusy = false;
+        let awaitingNotificationTurn = false;
         let followUpExpired = false;
+        let waitingForIdleGrace = false;
         let timer: NodeJS.Timeout | undefined;
         const clearWait = () => {
           clearTimeout(timer);
@@ -145,6 +147,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           clearWait();
           followUpExpired = false;
           taskRefresh = undefined;
+          waitingForIdleGrace = false;
         };
         const closeInput = (reason: ProtocolInputCloseReason) => {
           resetCloseCheck();
@@ -178,13 +181,20 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           if (closing) return;
           if (!betweenTurns || hasBackgroundWork || sessionBusy) {
             resetCloseCheck();
-          } else if (pending.size > 0 && !followUpExpired) {
+          } else if (waitingForIdleGrace) {
+            return;
+          } else if ((pending.size > 0 || awaitingNotificationTurn) && !followUpExpired) {
             armTimer(FOLLOW_UP_START_TIMEOUT_MS, () => {
+              awaitingNotificationTurn = false;
               followUpExpired = true;
               checkForClose();
             });
           } else if (freshSnapshot) {
-            closeInput(pending.size > 0 ? 'follow_up_timeout' : 'tasks_drained');
+            // The last task can leave the snapshot before its notification starts a turn.
+            clearWait();
+            taskRefresh = undefined;
+            waitingForIdleGrace = true;
+            armTimer(IDLE_GRACE_MS, () => closeInput(pending.size > 0 ? 'follow_up_timeout' : 'tasks_drained'));
           } else if (canRefreshTasks) {
             if (!taskRefresh) refreshTasks(false);
           } else if (pending.size > 0) {
@@ -194,6 +204,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           }
         };
         const followUpStarted = () => {
+          awaitingNotificationTurn = false;
           betweenTurns = false;
           checkForClose();
         };
@@ -241,6 +252,14 @@ export class ClaudeCodeAdapter implements AgentAdapter {
               sessionBusy = raw.state !== 'idle';
               checkForClose();
             }
+            if (raw.type === 'system' && raw.subtype === 'task_notification' && betweenTurns
+              && raw.ambient !== true && raw.skip_transcript !== true) {
+              // A completed task can report its notification before leaving the task list.
+              // The CLI may still report idle until it starts the notification turn.
+              awaitingNotificationTurn = true;
+              resetCloseCheck();
+              checkForClose();
+            }
             if (raw.type === 'system' && raw.subtype === 'background_tasks_changed' && Array.isArray(raw.tasks)) {
               const previouslyActive = hasBackgroundWork;
               hasBackgroundWork = raw.tasks.some((task: unknown) => task && typeof task === 'object'
@@ -257,6 +276,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
               if (raw.type === 'assistant' && raw.parent_tool_use_id == null) followUpStarted();
               io.emit(event);
               return;
+            }
+            if (awaitingNotificationTurn) {
+              awaitingNotificationTurn = false;
+              resetCloseCheck();
             }
             const answered = Array.isArray(raw.user_message_uuids) ? raw.user_message_uuids
               : typeof raw.user_message_uuid === 'string' ? [raw.user_message_uuid] : undefined;
