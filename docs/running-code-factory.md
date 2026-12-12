@@ -23,6 +23,18 @@ Code Factory allows only one Agent Manager process for the same canonical worksp
 
 On first start, Agent Manager creates a workspace-scoped configuration file at `~/.code-factory/workspaces/<workspace-hash>/config.json`. The dashboard settings dialog can edit it. PR reconciliation intervals, terminal Requirement and attachment retention periods, Jev API key, and log levels are applied immediately; network, storage, browser, and log-rotation changes are saved for the next restart.
 
+### npm 12 reports EALLOWREMOTE for yallist
+
+Code Factory 0.2.19 fixes this error when upgrading from a cached 0.2.17 or 0.2.18 installation. Once 0.2.19 or later is available as `latest`, retry the [standard npx command](#start-from-npm) without clearing the cache or changing `allow-remote=none`.
+
+If you need to stay on 0.2.18, specify the exact package version. This uses a separate npx cache entry and leaves the running daemon and npm settings intact.
+
+~~~bash
+npx --package @luoyixin/code-factory@0.2.18 code-factory-agent-manager status
+~~~
+
+Use the same version with `start --daemon` to start a stopped workspace. You can keep `allow-remote=none` and leave the existing cache in place.
+
 ## Human management CLI
 
 `code-factory-human-cli` operates a running Manager using the same human

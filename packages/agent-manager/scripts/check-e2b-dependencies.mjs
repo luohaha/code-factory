@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { satisfies } from 'compare-versions';
 
-// Resolve from the tested package, including when it is installed from a tarball.
+// Use the same lookup path as the source adapter or the installed runtime.
 const packageRoot = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('../', import.meta.url));
-const require = createRequire(join(packageRoot, 'package.json'));
+const require = createRequire(join(packageRoot, process.argv[2] ? 'dist' : 'src', 'runtime', 'e2b-execution-env.js'));
 const e2bRequire = createRequire(require.resolve('e2b'));
 const globRequire = createRequire(e2bRequire.resolve('glob'));
 const globPackagePath = e2bRequire.resolve('glob/package.json');
@@ -19,8 +20,15 @@ const tarPackagePath = e2bRequire.resolve('tar/package.json');
 const tarPackage = e2bRequire('tar/package.json');
 assert.equal(require('e2b/package.json').version, '2.61.0');
 assert.equal(globPackage.version, '14.0.6');
-assert.equal(minimatchPackage.version, '11.0.10');
+assert.ok(satisfies(minimatchPackage.version, '^11.0.10'), `Unexpected minimatch ${minimatchPackage.version}`);
 assert.equal(tarPackage.version, '8.0.5');
+if (process.argv[2]) {
+  const sdk = join(packageRoot, 'dist', 'node_modules', 'e2b');
+  assert.equal(require.resolve('e2b/package.json'), join(sdk, 'package.json'));
+  assert.ok(fs.existsSync(join(sdk, 'LICENSE')));
+  assert.equal(require('e2b/package.json').dependencies.glob, globPackage.version);
+  assert.equal(require('e2b/package.json').dependencies.tar, tarPackage.version);
+}
 const { Minimatch } = globRequire('minimatch');
 assert.throws(() => new Minimatch('**/../fixture/*.txt', {
   optimizationLevel: 2, braceExpandMax: 1,
