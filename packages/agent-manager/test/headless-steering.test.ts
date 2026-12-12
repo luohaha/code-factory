@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,9 +40,17 @@ const codexFixture = String.raw`
       reply(id, { thread: { id: 'test-thread' } });
     }
     if (method === 'turn/start') {
+      const prompt = params.input[0].text;
+      if (!resumed && prompt.includes('FAIL_START')) {
+        emit({ id, error: { code: -32603, message: 'Cannot start turn' } });
+        return;
+      }
+      if (!resumed && prompt.includes('HOLD_START')) {
+        console.log('waiting-for-turn');
+        return;
+      }
       reply(id, { turn: { id: 'test-turn' } });
       notify('turn/started', { turn: { id: 'test-turn' } });
-      const prompt = params.input[0].text;
       if (prompt.includes('RESUME_AFTER_STOP')) {
         assert.ok(resumed);
         assert.match(prompt, /START_BEFORE_STOP[\s\S]*CHANGE_BEFORE_STOP[\s\S]*RESUME_AFTER_STOP/);
@@ -49,11 +58,18 @@ const codexFixture = String.raw`
       } else if (prompt.includes('COMPLETE_BEFORE_REPLY')) {
         complete();
         setTimeout(() => {}, 400);
+      } else if (prompt.includes('RETRY_SPAWN') || (resumed && /FAIL_START|\[Human #2\]\nY|MISSING_STEER/.test(prompt))) {
+        complete();
       } else if (prompt.includes('LATE_CORRECTION') || prompt.includes('The complete body of this pending message')) complete();
       else item('started', { id: 'tool', type: 'commandExecution', command: 'sleep' });
     }
     if (method === 'turn/steer') {
       assert.equal(params.expectedTurnId, 'test-turn');
+      if (params.input[0].text.includes('MISSING_STEER')) {
+        if (params.input[0].text.includes('CLOSED')) complete();
+        emit({ id, error: { code: -32601, message: 'Method not found' } });
+        return;
+      }
       if (params.input[0].text.includes('CHANGE_BEFORE_STOP')) {
         reply(id, { turnId: 'test-turn' });
         return;
@@ -204,10 +220,13 @@ const claudeStdinFixture = (closeInput: boolean) => String.raw`
 `;
 
 function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: string,
-  { initialMessage, readyMarker = provider === 'codex' ? 'commandExecution' : 'tool_use', timeoutMs = 3_000, logger = silentLogger }: {
-    initialMessage?: string; readyMarker?: string; timeoutMs?: number; logger?: Logger;
+  { initialMessage, readyMarker = provider === 'codex' ? 'commandExecution' : 'tool_use', timeoutMs = 3_000,
+    logger = silentLogger, failFirstSpawn = false }: {
+    initialMessage?: string; readyMarker?: string; timeoutMs?: number; logger?: Logger; failFirstSpawn?: boolean;
   } = {}) {
   const workspaceRoot = mkdtempSync(join(tmpdir(), 'headless-steer-test-'));
+  // With no native session ID after a failed spawn, the replacement prompt includes Git workspace state.
+  if (failFirstSpawn) execFileSync('git', ['init', '--quiet', workspaceRoot]);
   const runner = new HeadlessProcessRunner();
   const requests: ProcessRunRequest[] = [];
   const manager = new AgentManager({
@@ -216,9 +235,10 @@ function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: stri
       run: (request) => {
         requests.push(request);
         assert.ok(request.streamingInvocation);
+        const command = failFirstSpawn && requests.length === 1 ? join(workspaceRoot, 'missing-cli') : process.execPath;
         return runner.run({
           ...request,
-          streamingInvocation: { ...request.streamingInvocation, command: process.execPath, args: ['-e', script] },
+          streamingInvocation: { ...request.streamingInvocation, command, args: ['-e', script] },
         });
       },
     },
@@ -238,8 +258,121 @@ function fixture(t: TestContext, provider: 'codex' | 'claude-code', script: stri
   return { manager, requirement, ready, execution, requests, workspaceRoot };
 }
 
+function waitForConsumption(manager: AgentManager, requirementId: string, sequence: number): Promise<void> {
+  return new Promise((resolve) => {
+    const onEvent = (event: ManagerEvent) => {
+      if (event.type !== 'run.succeeded' || event.requirementId !== requirementId
+        || manager.getRequirement(requirementId)!.session.lastConsumedMessageSequence < sequence) return;
+      manager.off('event', onEvent);
+      resolve();
+    };
+    manager.on('event', onEvent);
+  });
+}
+
+for (const stop of [false, true]) {
+  test(`Codex spawn failure ${stop ? 'honors Stop' : 'retries a reply waiting for capacity'}`, { timeout: 8_000 }, async (t) => {
+    const initialMessage = 'RETRY_SPAWN'.padEnd(12_000 - '[Human #1]\n'.length, 'x');
+    const { manager, requirement: { id }, requests, execution } = fixture(t, 'codex', codexFixture, {
+      initialMessage, failFirstSpawn: true,
+    });
+    const reply = manager.postHumanMessage(id, 'Y').message;
+    if (stop) manager.interruptRdRun(id, 'stop');
+    const settled = await execution;
+    assert.equal(settled.session.lastConsumedMessageSequence, 0);
+    assert.equal(settled.session.pendingMessageCount, 2);
+    assert.equal(settled.session.autoResumePaused, stop);
+    if (stop) {
+      assert.deepEqual(manager.listRuns(id).map((run) => run.status), ['cancelled']);
+      assert.equal(requests.length, 1);
+      return;
+    }
+    assert.match(settled.session.lastError ?? '', /ENOENT/);
+    assert.equal(requests.length, 2);
+    await waitForConsumption(manager, id, reply.sequence);
+    assert.deepEqual(manager.listRuns(id).reverse().map((run) => [run.status, run.inputFromSequence, run.inputToSequence]),
+      [['failed', 1, 1], ['succeeded', 1, 1], ['succeeded', 2, 2]]);
+    assert.ok(requests[1]!.invocation.input.includes(initialMessage));
+    assert.match(requests[2]!.invocation.input, /\[Human #2\]\nY/);
+    assert.deepEqual(manager.listMessages(id).filter((m) => m.author === 'human').map((m) => m.sequence), [1, 2]);
+  });
+}
+
+for (const units of [11_986, 11_988]) {
+  test(`Codex retries a startup reply after turn/start fails with ${units} initial units`, { timeout: 8_000 }, async (t) => {
+    const initialMessage = 'FAIL_START'.padEnd(units - '[Human #1]\n'.length, 'x');
+    const { manager, requirement: { id }, requests, execution } = fixture(t, 'codex', codexFixture, { initialMessage });
+    const reply = manager.postHumanMessage(id, 'Y').message;
+    assert.throws(() => manager.interruptRdRun(id, 'steer'), /no newer input/);
+    const consumed = waitForConsumption(manager, id, reply.sequence);
+    const failed = await execution;
+    assert.equal(failed.session.lastConsumedMessageSequence, 0);
+    assert.equal(failed.session.pendingMessageCount, 2);
+    assert.equal(requests.length, 2);
+    await consumed;
+    // The initial prompt joins messages with two newlines. Separate Steering writes need no separator.
+    const ranges = units === 11_986 ? [[1, 2]] : [[1, 1], [2, 2]];
+    assert.deepEqual(manager.listRuns(id).reverse().map((run) => [run.status, run.inputFromSequence, run.inputToSequence]),
+      [['failed', 1, 1], ...ranges.map(([from, to]) => ['succeeded', from, to])]);
+    const replay = requests.slice(1).map((request) => request.invocation.input).join('\n');
+    assert.ok(replay.includes(initialMessage));
+    assert.match(replay, /FAIL_START[\s\S]*\[Human #2\]\nY/);
+    assert.deepEqual(manager.listMessages(id).filter((m) => m.author === 'human').map((m) => m.sequence), [1, 2]);
+  });
+}
+
+test('Stop suppresses retry of a reply queued before Codex starts the turn', { timeout: 8_000 }, async (t) => {
+  const { manager, requirement: { id }, requests, execution, ready } = fixture(t, 'codex', codexFixture, {
+    initialMessage: 'HOLD_START', readyMarker: 'waiting-for-turn',
+  });
+  await ready;
+  manager.postHumanMessage(id, 'Queued correction');
+  manager.interruptRdRun(id, 'stop');
+  const stopped = await execution;
+  assert.equal(stopped.session.autoResumePaused, true);
+  assert.equal(stopped.session.lastConsumedMessageSequence, 0);
+  assert.equal(stopped.session.pendingMessageCount, 2);
+  assert.equal(requests.length, 1);
+});
+
+for (const { action, closed, anotherReply } of [
+  { action: 'cancels a writable turn immediately' },
+  { action: 'replays another correction in order', anotherReply: true },
+  { action: 'defers after completion', closed: true },
+]) {
+  test(`Codex missing turn/steer ${action}`, { timeout: 8_000 }, async (t) => {
+    const { manager, requirement: { id }, requests, execution, ready } = fixture(t, 'codex', codexFixture, {
+      initialMessage: 'Original work',
+    });
+    await ready;
+    const rejected = new Promise<void>((resolve) => manager.on('output', ({ line }) => {
+      if (line.includes('Method not found')) resolve();
+    }));
+    const correction = manager.postHumanMessage(id, closed ? 'MISSING_STEER CLOSED' : 'MISSING_STEER').message;
+    await rejected;
+    const last = anotherReply ? manager.postHumanMessage(id, 'Second correction').message : correction;
+    const consumed = waitForConsumption(manager, id, last.sequence);
+    const first = await execution;
+    assert.equal(first.session.lastConsumedMessageSequence, closed ? 1 : 0);
+    assert.equal(manager.listRuns(id).at(-1)?.status, closed ? 'succeeded' : 'cancelled');
+    await consumed;
+    assert.equal(requests.length, 2);
+    const replay = requests[1]!.invocation.input;
+    if (closed) {
+      assert.doesNotMatch(replay, /Original work/);
+      assert.match(replay, /MISSING_STEER CLOSED/);
+    } else {
+      assert.match(replay, /Original work[\s\S]*MISSING_STEER/);
+      if (anotherReply) assert.match(replay, /MISSING_STEER[\s\S]*Second correction/);
+    }
+    assert.equal(manager.getRequirement(id)!.session.pendingMessageCount, 0);
+  });
+}
+
 test('Codex automatically steers attachment-only and repeated replies into one RD Run', { timeout: 8_000 }, async (t) => {
-  const { manager, requirement, ready, execution, requests } = fixture(t, 'codex', codexFixture);
+  const { manager, requirement, ready, execution, requests } = fixture(t, 'codex', codexFixture, {
+    initialMessage: 'x'.repeat(11_989),
+  });
   await ready;
   const image = manager.uploadMessageAttachment(requirement.id, {
     fileName: 'sample.png', mediaType: 'image/png',
@@ -300,7 +433,7 @@ for (const provider of ['codex', 'claude-code'] as const) {
   });
 }
 
-test('Claude steers across a result-first task and its successor, then resumes ordered replies after EOF', { timeout: 8_000 }, async (t) => {
+test('Claude recycles steering capacity across background tasks and resumes ordered replies after EOF', { timeout: 8_000 }, async (t) => {
   const script = String.raw`
     const assert = require('node:assert/strict');
     const { createInterface } = require('node:readline');
@@ -319,7 +452,9 @@ test('Claude steers across a result-first task and its successor, then resumes o
         snapshot();
       } else if (frame.message.content.includes('LIVE_REPLY')) {
         assert.equal(tasks[0]?.task_id, 'running-build');
+        assert.ok(frame.message.content.length <= 12_000);
         result(frame.uuid);
+        if (frame.message.content.includes('LIVE_REPLY_ONE')) return;
         emit({ type: 'system', subtype: 'task_notification', task_id: 'running-build', status: 'completed' });
         tasks = [];
         snapshot();
@@ -354,7 +489,7 @@ test('Claude steers across a result-first task and its successor, then resumes o
     if (message === 'RD streaming input closed' && context) closes.push(context);
   } };
   const { manager, requirement, ready, execution, requests, workspaceRoot } = fixture(t, 'claude-code', script, {
-    initialMessage: 'Start the build', readyMarker: 'running-build', logger,
+    initialMessage: 'Start the build' + 'x'.repeat(11_600), readyMarker: 'running-build', logger,
   });
   await ready;
   const run = manager.listRuns(requirement.id)[0]!;
@@ -362,7 +497,8 @@ test('Claude steers across a result-first task and its successor, then resumes o
     if (line === name) resolve();
   }));
   const notification = marker('handling-notification');
-  manager.postHumanMessage(requirement.id, 'LIVE_REPLY');
+  manager.postHumanMessage(requirement.id, 'LIVE_REPLY_ONE' + 'x'.repeat(7_000));
+  manager.postHumanMessage(requirement.id, 'LIVE_REPLY_TWO' + 'y'.repeat(7_000));
   await notification;
   const second = marker('second-started');
   const handoff = manager.postHumanMessage(requirement.id, 'DURING_NOTIFICATION');
@@ -485,7 +621,9 @@ test('headless steering restarts an active provider for an oversized reply when 
     initialMessage: 'Initial task', readyMarker: 'stdin-marker',
   });
   await ready;
-  const reply = manager.postHumanMessage(requirement.id, 'x'.repeat(13_000));
+  const oversized = '💡'.repeat(5_995);
+  const reply = manager.postHumanMessage(requirement.id, oversized);
+  assert.equal(`[Human #${reply.message.sequence}]\n${oversized}`.length, 12_001);
   const first = await execution;
   assert.equal(first.session.lastConsumedMessageSequence, 0);
   for (let attempt = 0; attempt < 60 && manager.getRequirement(requirement.id)?.session.pendingMessageCount; attempt++) {

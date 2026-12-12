@@ -157,14 +157,17 @@ interface ActiveRdRun {
   controller: AbortController;
   steering: Promise<void>;
   stopRequested: boolean;
-  pendingInputChars: number;
+  initialInputChars: number;
+  offeredThrough: number;
+  steerThrough: number;
+  uploadingPrompt: boolean;
   headlessSteer?: SendSteering;
   checkHeadlessInput?: () => Promise<boolean>;
   checkingHeadlessInput?: boolean;
   streamingInputClosed?: boolean;
   resumeAfterInputClosed?: boolean;
-  offeredSteering: Array<{ sequence: number; delivered: boolean }>;
-  remoteStartupSteerThrough?: number;
+  // Keyed by the input boundary immediately *before* each outstanding batch, in submission order.
+  unconfirmedSteering: Map<number, number>;
 }
 
 function truncateAgentTraceDetail(detail: string): string {
@@ -1609,97 +1612,124 @@ export class AgentManager extends EventEmitter {
     return { runId: active.runId };
   }
 
-  private steerRdRun(requirement: RequirementWithSession, active: ActiveRdRun, throughSequence = Infinity): boolean {
-    const requirementId = requirement.id;
-    const run = this.#store.getRun(active.runId);
-    const inputToSequence = active.offeredSteering.at(-1)?.sequence ?? run?.inputToSequence ?? 0;
-    const newerMessages = this.#store.listPendingRdMessages(requirementId)
-      .filter((message) => message.sequence > inputToSequence && message.sequence <= throughSequence);
-    const lastMessage = newerMessages.at(-1);
-    if (!lastMessage) return false;
+  private steerRdRun(requirement: RequirementWithSession, active: ActiveRdRun, throughSequence?: number): boolean {
+    const target = throughSequence ?? this.#store.listPendingRdMessages(requirement.id, active.offeredThrough).at(-1)?.sequence;
+    if (!target || target <= active.offeredThrough) return false;
     if (active.controller.signal.aborted) return true;
-    if (active.streamingInputClosed) {
-      active.resumeAfterInputClosed = true;
-      return true;
-    }
+    // Remember exactly what was requested, even if capacity only permits a prefix right now.
+    active.steerThrough = Math.max(active.steerThrough, target);
     if (requirement.provider === 'native-agent') {
-      if (active.remoteStartupSteerThrough !== undefined) {
-        active.remoteStartupSteerThrough = Math.max(active.remoteStartupSteerThrough, lastMessage.sequence);
-        return true;
-      }
-      active.steering = active.steering.then(async () => {
-        if (active.controller.signal.aborted) return;
-        const deliveredTo = this.#store.getRun(active.runId)?.inputToSequence ?? 0;
-        const pending = this.#store.listPendingRdMessages(requirementId)
-          .filter((message) => message.sequence > deliveredTo && message.sequence <= lastMessage.sequence);
-        if (pending.length === 0) return;
-        const separatorChars = active.pendingInputChars > 0 ? 2 : 0;
-        const remainingChars = Math.max(0, MAX_HANDOFF_PENDING_CHARS - active.pendingInputChars - separatorChars);
-        const messages = this.selectRdMessages(pending, remainingChars);
+      if (!active.uploadingPrompt && !active.streamingInputClosed) this.queueNativeSteering(requirement, active);
+    } else if (active.streamingInputClosed) {
+      active.resumeAfterInputClosed = true;
+    } else {
+      this.sendHeadlessSteering(requirement, active);
+    }
+    return true;
+  }
+
+  private pendingSteering(requirementId: string, active: ActiveRdRun, maxChars = MAX_HANDOFF_PENDING_CHARS): RequirementMessage[] {
+    const pending = this.#store.listPendingRdMessages(requirementId, active.offeredThrough)
+      .filter((message) => message.sequence <= active.steerThrough);
+    return this.selectRdMessages(pending, maxChars);
+  }
+
+  private queueNativeSteering(requirement: RequirementWithSession, active: ActiveRdRun): void {
+    const requirementId = requirement.id;
+    active.steering = active.steering.then(async () => {
+      // NativeAgentService waits for the initial submission. Only one further batch can await acceptance.
+      while (active.offeredThrough < active.steerThrough) {
+        if (active.controller.signal.aborted || active.streamingInputClosed || this.#activeRdRuns.get(requirementId) !== active) return;
+        const messages = this.pendingSteering(requirementId, active);
+        if (!messages.length) return;
         const input = this.formatRdMessages(messages);
-        if (input.length > remainingChars) {
-          // The next Run can deliver an oversized message by file or use a fresh message budget.
+        if (input.length > MAX_HANDOFF_PENDING_CHARS) {
           this.abortRdRun(requirement, active);
           return;
         }
-        const accepted = await this.#native.steer(requirementId, input);
-        if (accepted) {
-          active.pendingInputChars += separatorChars + input.length;
-          this.#store.extendRunInputToSequence(active.runId, messages.at(-1)!.sequence);
+        if (!await this.#native.steer(requirementId, input)) {
+          active.streamingInputClosed = true;
+          return;
         }
-      }).catch((error: unknown) => {
-        this.logger.error('Native steering failed', { requirementId, error });
-      });
-      return true;
-    }
-    if (active.headlessSteer) {
-      const separatorChars = active.pendingInputChars > 0 ? 2 : 0;
-      const remainingChars = MAX_HANDOFF_PENDING_CHARS - active.pendingInputChars - separatorChars;
-      const messages = this.selectRdMessages(newerMessages, remainingChars);
-      const text = this.formatRdMessages(messages);
-      if (text.length <= remainingChars) {
-        const delivery = { sequence: messages.at(-1)!.sequence, delivered: false };
-        active.offeredSteering.push(delivery);
-        const submission = active.headlessSteer({ text, imagePaths: this.rdImagePaths(messages) }, () => {
-          delivery.delivered = true;
-          if (active.controller.signal.aborted || this.#activeRdRuns.get(requirementId) !== active) return;
-          if (!active.offeredSteering[0]?.delivered) return;
-          while (active.offeredSteering[0]?.delivered) {
-            const entry = active.offeredSteering.shift()!;
-            this.#store.extendRunInputToSequence(active.runId, entry.sequence);
-          }
-          this.publish({
-            type: 'requirement.updated', requirementId, sessionId: requirement.session.id, runId: active.runId,
-            payload: { requirement: this.requireRequirement(requirementId), run: this.#store.getRun(active.runId) },
-          });
-        });
-        if (submission === 'submitted') {
-          active.pendingInputChars += separatorChars + text.length;
-          return true;
-        }
-        active.offeredSteering.pop();
-        if (submission === 'defer') {
-          active.resumeAfterInputClosed = true;
-          return true;
-        }
-      } else if (active.checkHeadlessInput) {
-        if (!active.checkingHeadlessInput) {
-          active.checkingHeadlessInput = true;
-          active.steering = active.checkHeadlessInput().then((writable) => {
-            active.checkingHeadlessInput = false;
-            if (active.controller.signal.aborted) return;
-            if (!writable || active.streamingInputClosed) {
-              active.resumeAfterInputClosed = true;
-              return;
-            }
-            this.abortRdRun(requirement, active);
-          });
-        }
-        return true;
+        if (active.controller.signal.aborted || this.#activeRdRuns.get(requirementId) !== active) return;
+        active.offeredThrough = messages.at(-1)!.sequence;
+        this.#store.extendRunInputToSequence(active.runId, active.offeredThrough);
       }
+    }).catch(() => {
+      active.streamingInputClosed = true;
+      this.logger.error('Native steering failed', { requirementId, runId: active.runId });
+    });
+  }
+
+  private sendHeadlessSteering(requirement: RequirementWithSession, active: ActiveRdRun): void {
+    const requirementId = requirement.id;
+    if (active.controller.signal.aborted || this.#activeRdRuns.get(requirementId) !== active
+      || active.streamingInputClosed || active.resumeAfterInputClosed || active.checkingHeadlessInput
+      || active.offeredThrough >= active.steerThrough) return;
+    if (!active.headlessSteer) {
+      this.abortRdRun(requirement, active);
+      return;
     }
-    this.abortRdRun(requirement, active);
-    return true;
+
+    let available = MAX_HANDOFF_PENDING_CHARS - active.initialInputChars;
+    for (const length of active.unconfirmedSteering.values()) available -= length;
+    const messages = this.pendingSteering(requirementId, active, available);
+    if (!messages.length) return;
+    const text = this.formatRdMessages(messages);
+    if (text.length > MAX_HANDOFF_PENDING_CHARS) {
+      this.restartIfHeadlessInputOpen(requirement, active);
+      return;
+    }
+    if (text.length > available) return; // The next confirmation will retry this message.
+
+    const previous = active.offeredThrough;
+    active.unconfirmedSteering.set(previous, text.length);
+    active.offeredThrough = messages.at(-1)!.sequence;
+    const onDelivered = () => {
+      if (active.controller.signal.aborted || this.#activeRdRuns.get(requirementId) !== active) return;
+      const first = active.unconfirmedSteering.keys().next().value;
+      if (!active.unconfirmedSteering.delete(previous)) return;
+      // Out-of-order confirmations free space immediately. Only the oldest gap limits the Run boundary.
+      if (first === previous) {
+        const confirmedThrough = active.unconfirmedSteering.keys().next().value ?? active.offeredThrough;
+        this.#store.extendRunInputToSequence(active.runId, confirmedThrough);
+        this.publish({
+          type: 'requirement.updated', requirementId, sessionId: requirement.session.id, runId: active.runId,
+          payload: { requirement: this.requireRequirement(requirementId), run: this.#store.getRun(active.runId) },
+        });
+      }
+      this.sendHeadlessSteering(requirement, active);
+    };
+    let submission: ReturnType<SendSteering>;
+    try {
+      submission = active.headlessSteer({ text, imagePaths: this.rdImagePaths(messages) }, onDelivered);
+    } catch {
+      this.logger.error('Headless steering failed', { requirementId, runId: active.runId });
+      submission = 'defer';
+    }
+    if (submission === 'submitted') return;
+    active.unconfirmedSteering.delete(previous);
+    active.offeredThrough = previous;
+    if (submission === 'defer') active.resumeAfterInputClosed = true;
+    else this.abortRdRun(requirement, active);
+  }
+
+  private restartIfHeadlessInputOpen(requirement: RequirementWithSession, active: ActiveRdRun): void {
+    if (active.controller.signal.aborted || active.checkingHeadlessInput) return;
+    if (!active.checkHeadlessInput) {
+      this.abortRdRun(requirement, active);
+      return;
+    }
+    active.checkingHeadlessInput = true;
+    active.steering = active.checkHeadlessInput().catch(() => false).then((writable) => {
+      active.checkingHeadlessInput = false;
+      if (active.controller.signal.aborted) return;
+      if (!writable || active.streamingInputClosed || active.resumeAfterInputClosed) {
+        active.resumeAfterInputClosed = true;
+        return;
+      }
+      this.abortRdRun(requirement, active);
+    });
   }
 
   private abortRdRun(requirement: RequirementWithSession, active: ActiveRdRun): void {
@@ -1946,9 +1976,10 @@ export class AgentManager extends EventEmitter {
     }
     const controller = new AbortController();
     const uploadRemotePayloads = requirement.provider === 'native-agent' && remotePayloads && payloads.length > 0;
+    const offeredThrough = inputToSequence ?? requirement.session.lastConsumedMessageSequence;
     const activeRun: ActiveRdRun = { runId, controller, steering: Promise.resolve(), stopRequested: false,
-      pendingInputChars: this.formatRdMessages(promptMessages).length, offeredSteering: [],
-      ...(uploadRemotePayloads ? { remoteStartupSteerThrough: 0 } : {}) };
+      initialInputChars: this.formatRdMessages(promptMessages).length, unconfirmedSteering: new Map(),
+      offeredThrough, steerThrough: offeredThrough, uploadingPrompt: uploadRemotePayloads };
     this.#activeRdRuns.set(requirementId, activeRun);
     this.publish({
       type: 'run.started',
@@ -2010,22 +2041,26 @@ export class AgentManager extends EventEmitter {
     if (requirement.provider === 'native-agent') {
       execution = uploadRemotePayloads && selectedSandbox && cloudCredentials
         ? this.runWithRemotePromptPayloads(selectedSandbox, cloudCredentials, payloads, controller.signal, () => {
-          const steerThrough = activeRun.remoteStartupSteerThrough ?? 0;
-          delete activeRun.remoteStartupSteerThrough;
-          const pending = this.#store.listPendingRdMessages(requirementId)
-            .filter((message) => message.sequence > (inputToSequence ?? 0) && message.sequence <= steerThrough);
-          if (pending.length === 0) return runNative(prompt);
-          const separatorChars = activeRun.pendingInputChars > 0 ? 2 : 0;
-          const remainingChars = MAX_HANDOFF_PENDING_CHARS - activeRun.pendingInputChars - separatorChars;
-          const messages = this.selectRdMessages(pending, remainingChars);
+          activeRun.uploadingPrompt = false;
+          const separatorChars = activeRun.initialInputChars > 0 ? 2 : 0;
+          const heading = '\n\nAdditional conversation messages received before model execution:\n\n';
+          const available = Math.min(MAX_HANDOFF_PENDING_CHARS - activeRun.initialInputChars - separatorChars,
+            MAX_HANDOFF_PROMPT_CHARS - prompt.length - heading.length);
+          const messages = this.pendingSteering(requirementId, activeRun, available);
           const correction = this.formatRdMessages(messages);
-          if (correction.length > remainingChars) {
+          if (correction.length > MAX_HANDOFF_PENDING_CHARS) {
             this.abortRdRun(requirement, activeRun);
             controller.signal.throwIfAborted();
           }
-          activeRun.pendingInputChars += separatorChars + correction.length;
-          this.#store.extendRunInputToSequence(runId, messages.at(-1)!.sequence);
-          return runNative(`${prompt}\n\nAdditional conversation messages received before model execution:\n\n${correction}`);
+          let initialPrompt = prompt;
+          if (messages.length && correction.length <= available) {
+            activeRun.offeredThrough = messages.at(-1)!.sequence;
+            this.#store.extendRunInputToSequence(runId, activeRun.offeredThrough);
+            initialPrompt += heading + correction;
+          }
+          const nativeExecution = runNative(initialPrompt);
+          if (activeRun.offeredThrough < activeRun.steerThrough) this.queueNativeSteering(requirement, activeRun);
+          return nativeExecution;
         })
         : runNative(prompt);
     } else {
@@ -2041,6 +2076,7 @@ export class AgentManager extends EventEmitter {
       };
       const invocation = adapter.buildRdInvocation(input);
       const streamingInvocation = adapter.buildStreamingRdInvocation?.(invocation, input, workspaceRoot);
+      if (!streamingInvocation) activeRun.initialInputChars = 0;
       execution = this.execute({
         invocation,
         ...(streamingInvocation ? { streamingInvocation } : {}),
@@ -2057,21 +2093,30 @@ export class AgentManager extends EventEmitter {
           if (checkInput) activeRun.checkHeadlessInput = checkInput;
           else delete activeRun.checkHeadlessInput;
         },
+        onInitialInputDelivered: () => {
+          activeRun.initialInputChars = 0;
+          this.sendHeadlessSteering(requirement, activeRun);
+        },
         onStreamingInputClosed: (reason) => {
           activeRun.streamingInputClosed = true;
+          if (activeRun.offeredThrough < activeRun.steerThrough) activeRun.resumeAfterInputClosed = true;
           this.logger.info('RD streaming input closed', {
             requirementId, sessionId: started.session.id, runId, provider: requirement.provider, reason: reason ?? 'unspecified',
-            unconfirmedBatches: activeRun.offeredSteering.filter((batch) => !batch.delivered).length,
+            unconfirmedBatches: activeRun.unconfirmedSteering.size,
           });
         },
-        onStreamingWriteFailed: () => {
-          if (activeRun.offeredSteering.length > 0) activeRun.resumeAfterInputClosed = true;
+        onStreamingWriteFailed: (reason) => {
+          if (!activeRun.unconfirmedSteering.size) return;
+          if (reason === 'unsupported' && !activeRun.streamingInputClosed) {
+            this.restartIfHeadlessInputOpen(requirement, activeRun);
+          } else {
+            activeRun.resumeAfterInputClosed = true;
+          }
         },
         onStreamingFallback: () => {
           activeRun.streamingInputClosed = false;
-          if (activeRun.offeredSteering.length > 0 || activeRun.resumeAfterInputClosed || activeRun.checkingHeadlessInput) {
-            this.abortRdRun(requirement, activeRun);
-          }
+          activeRun.initialInputChars = 0;
+          if (activeRun.steerThrough > offeredThrough) this.abortRdRun(requirement, activeRun);
         },
         onOutput: (line) => this.emit('output', { runId, line }),
         onEvent,
@@ -2436,10 +2481,11 @@ export class AgentManager extends EventEmitter {
   }
 
   private selectRdMessages(messages: RequirementMessage[], maxChars = MAX_HANDOFF_PENDING_CHARS): RequirementMessage[] {
+    // Always return the first message so callers can distinguish a full window from an oversized body.
     const selected: RequirementMessage[] = [];
     let pendingChars = 0;
     for (const message of messages) {
-      const length = this.formatRdMessages([message]).length + 2;
+      const length = this.formatRdMessages([message]).length + (selected.length ? 2 : 0);
       if (selected.length > 0 && pendingChars + length > maxChars) break;
       selected.push(message);
       pendingChars += length;

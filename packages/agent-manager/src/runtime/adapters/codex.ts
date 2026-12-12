@@ -204,7 +204,9 @@ export class CodexAdapter implements AgentAdapter {
         const queued: Array<{ input: SteeringInput; delivered: () => void }> = [];
         const rpc = (method: string, params: Record<string, unknown>, reply: (response: Record<string, unknown>) => void) => {
           const id = ++rpcId;
-          if (io.write({ id, method, params })) responses.set(id, reply);
+          if (!io.write({ id, method, params })) return false;
+          responses.set(id, reply);
+          return true;
         };
         const emit = (raw: Record<string, unknown>) => {
           const event = this.parseLine(JSON.stringify(raw));
@@ -212,17 +214,21 @@ export class CodexAdapter implements AgentAdapter {
         };
         const send = (steering: SteeringInput, delivered: () => void) => {
           const clientUserMessageId = randomUUID();
-          rpc('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId, input: codexInput(steering) }, (response) => {
+          const written = rpc('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId, input: codexInput(steering) }, (response) => {
             const error = record(response.error);
             if (!error) return;
-            pending.delete(clientUserMessageId);
-            if (error.code === -32601) canSteer = false;
+            const unsupported = error.code === -32601;
+            if (unsupported) canSteer = false;
+            if (pending.delete(clientUserMessageId)) io.steeringFailed?.(unsupported ? 'unsupported' : 'rejected');
           });
-          pending.set(clientUserMessageId, delivered);
+          if (written) pending.set(clientUserMessageId, delivered);
+          else io.steeringFailed?.('unwritten');
         };
         const setTurnReady = (id: string) => {
+          if (turnId) return;
           turnId = id;
           for (const entry of queued.splice(0)) send(entry.input, entry.delivered);
+          io.initialInputDelivered?.();
         };
         const startTurn = () => {
           rpc('turn/start', { threadId, input: codexInput({ text: input.prompt, imagePaths: input.imagePaths ?? [] }) }, (response) => {
@@ -275,6 +281,10 @@ export class CodexAdapter implements AgentAdapter {
               io.write({ method: 'initialized', params: {} });
               openThread();
             });
+          },
+          dispose: () => {
+            // Startup can fail before queued replies reach turn/steer.
+            if (queued.length) io.steeringFailed?.('unwritten');
           },
           steer: (steering, delivered) => {
             if (completed) return 'defer';

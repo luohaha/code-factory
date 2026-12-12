@@ -298,7 +298,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
                 pending.get(uuid)?.();
                 pending.delete(uuid);
               }
-              initialTurnComplete ||= !answered?.length || answered.includes(initialMessageId);
+              if (!initialTurnComplete && (!answered?.length || answered.includes(initialMessageId))) {
+                initialTurnComplete = true;
+                io.initialInputDelivered?.();
+              }
               betweenTurns = initialTurnComplete;
               if (initialTurnComplete) io.complete();
               checkForClose();

@@ -18,12 +18,16 @@ export interface SteeringInput {
 
 export type SendSteering = (input: SteeringInput, onDelivered: () => void) => 'submitted' | 'defer' | 'unsupported';
 
+export type SteeringFailureReason = 'unwritten' | 'rejected' | 'unsupported';
+
 export type ProtocolInputCloseReason = 'tasks_drained' | 'legacy_idle' | 'refresh_ack_timeout' | 'refresh_snapshot_timeout'
   | 'follow_up_timeout' | 'result_error' | 'input_unwritable';
 
 export interface AgentProtocolIO {
   write(message: Record<string, unknown>): boolean;
   emit(event: NormalizedAgentEvent): void;
+  initialInputDelivered?(): void;
+  steeringFailed?(reason: SteeringFailureReason): void;
   endInput(reason?: ProtocolInputCloseReason): void;
   complete(): void;
   fail(message: string): void;

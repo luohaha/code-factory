@@ -28,7 +28,7 @@ Headless agents run with your permissions. Use trusted repositories and restrict
 
 ## How It Works
 
-Each requirement has its own persistent agent session. You can steer the agent as it works, request a PR review, and confirm completion. Agents can also coordinate across requirements.
+Each requirement has its own persistent agent session. You can [steer the agent](docs/agent-runners.md#in-flight-steering) as it works, request a PR review, and confirm completion. Each confirmed batch frees space for more replies in the same Run. Agents can also coordinate across requirements.
 
 <p align="center">
   <img src="docs/assets/brand/code-factory-overview.png" alt="Humans and agents access Agent Manager through the Web dashboard or human CLI to work with persistent RD sessions, local or E2B workspaces, GitHub pull requests, and on-demand Reviewers." />
