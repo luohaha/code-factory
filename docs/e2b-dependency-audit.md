@@ -13,7 +13,7 @@ At the time, E2B 2.62.0 still declared `glob: ^13.0.6`, so upgrading the SDK alo
 
 The initial remediation kept E2B at 2.61.0 and applied a single scoped override, `e2b → glob: 14.0.3`, with minimatch 11.0.3 and path-scurry 3.0.0. Overriding minimatch alone under glob 13 would break APIs used by the older glob implementation.
 
-The scoped override now uses glob 14.0.6 to address [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), which affects glob 13.0.5 through 14.0.5. The regenerated lockfile resolves minimatch 11.0.10, and the installed-package checks verify both versions. E2B 2.61.0 and its resolved dependency tree are still bundled.
+The scoped override now uses glob 14.0.6 to address [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), which affects glob 13.0.5 through 14.0.5. The source lockfile resolves minimatch 11.0.10. Consumers resolve glob's transitive dependencies through npm, so the installed-package check accepts compatible minimatch 11 releases from 11.0.10 onward.
 
 The E2B subtree also overrides tar to 8.0.5 for [GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm). The published E2B 2.61.0 manifest expects tar 7. For template uploads, the SDK awaits `create()` with a destination file, which tar 8 supports on Node.js 22 and later. The installed-package check uses the SDK's archive creation options and verifies the resulting file list.
 
@@ -21,11 +21,11 @@ The E2B subtree also overrides tar to 8.0.5 for [GHSA-25mm-r35j-6hgm](https://gi
 
 An override alone fixes a source checkout but does not fix the published application: [npm only applies overrides from the installing project's root manifest](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides). The application's package-lock is not shipped. A disposable npm 11.4.2 experiment also re-resolved the out-of-range glob to 13.0.6 when installing an overridden shrinkwrap package.
 
-`bundleDependencies: ["e2b"]` includes the resolved E2B subtree in the application tarball, preserving the patched versions when installed by a consumer without overrides. Other application dependencies remain ordinary registry dependencies. npm includes the bundled packages' license/notice files. The lockfile retains registry URLs and integrity hashes, and clean `npm ci` is still required before release.
+Through 0.2.18, `bundleDependencies: ["e2b"]` shipped the patched subtree but left the SDK manifest requesting glob 13 and tar 7. On upgrade from 0.2.17 to 0.2.18, npm 12.2.3 revisits those ranges in the cached lockfile. It tries to install tar 7 and rejects its yallist dependency with `EALLOWREMOTE`. A fresh install misses this failure. See the [workaround for 0.2.18](running-code-factory.md#npm-12-reports-eallowremote-for-yallist).
 
-This increases the tarball size and snapshots E2B's transitive dependencies until the next application release. npm's dependency-tree display (`npm ls`) can report glob and tar as `invalid` against the SDK's declared ranges because both scoped overrides cross a major version. Verify actual resolution and behavior with `node scripts/check-e2b-dependencies.mjs` and the installed-package smoke, rather than treating a successful source audit as sufficient.
+The build now takes E2B 2.61.0 from the locked build dependencies. `scripts/sync-e2b.mjs` copies the SDK distribution, its MIT license and a manifest with matching dependency pins into `dist/node_modules/e2b`. Node resolves the compiled adapter's existing `e2b` import there. Agent Manager declares the SDK's runtime dependencies directly, so npm installs and audits them normally. The source overrides reference the same glob and tar pins. No consumer install script is required.
 
-When updating this bundled subtree, temporarily remove `bundleDependencies`, update the dependencies/override and lockfile, then restore the bundle setting and regenerate the lockfile before `npm ci`. npm may otherwise retain the previously bundled versions. Review the resulting dependency diff and rerun all checks below.
+When updating E2B, review its dependency list against the application pins. The build checks each SDK dependency against its upstream range or an explicit scoped override. The installed-package audit cannot see the copied SDK itself, so `release:audit` includes Agent Manager's build dependencies.
 
 ## Compatibility and regression checks
 
@@ -42,7 +42,7 @@ Native E2B commands, files, lifecycle operations and cancellation use Sandbox SD
 - AbortController cancellation and AbortSignal timeout with an in-flight directory listing: no child traversal or directory reads after rejection.
 - minimatch optimization level 2 rejecting expansion over a small configured limit.
 
-The backend suite runs this check in a bounded subprocess. `release:smoke` repeats it against the installed tarball and audits that installation at the moderate threshold before checking HTTP health and dashboard HTML. The general `release:audit` blocking threshold remains high.
+The backend suite runs this check in a bounded subprocess. `release:smoke` repeats it against the installed tarball and audits that installation at the moderate threshold before checking HTTP health and dashboard HTML. CI repeats the smoke test on Node 22.23.2 with npm 12.2.3 and `--upgrade`, installing 0.2.17 first and reusing its lockfile and modules with `allow-remote=none`.
 
 Validation commands:
 
@@ -59,4 +59,4 @@ Validation on 2026-11-01: clean installs succeeded; both production audits retur
 
 ## Upstream follow-up condition
 
-Remove the overrides and E2B bundle together once a compatible E2B release declares patched glob and tar ranges with patched minimatch, and both clean source and tarball installations pass audits and these checks without overrides. Until then, assess E2B updates explicitly rather than automatically widening its version range. Windows-specific matching and live E2B network behavior are not covered by the local checks.
+Restore E2B as an ordinary runtime dependency and remove the SDK copy, extra pins and overrides once a compatible release declares patched glob and tar ranges with patched minimatch. Verify clean installs, upgrades and audits before switching. Windows-specific matching and live E2B network behavior are outside the local checks.
