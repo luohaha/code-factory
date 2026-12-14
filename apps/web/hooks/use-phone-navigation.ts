@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { AgentProvider } from '@/lib/agent-manager-client';
 import type { RequirementDetailSourceView } from '@/lib/conversation-scroll';
+import type { InboxFilter } from '@/lib/phone-inbox';
 
-export type DashboardView = RequirementDetailSourceView | 'usage';
+export type DashboardView = RequirementDetailSourceView | 'usage' | 'inbox';
 export type TimeRange = '1d' | '7d' | '30d' | '90d' | 'all';
 export type PhoneFilter = 'attention' | 'running' | 'all';
 
@@ -11,9 +12,10 @@ interface Filters {
   provider: AgentProvider | 'all';
   range: TimeRange;
   selection: PhoneFilter | null;
+  inbox: InboxFilter;
 }
 
-const defaults: Filters = { query: '', provider: 'all', range: 'all', selection: null };
+const defaults: Filters = { query: '', provider: 'all', range: 'all', selection: null, inbox: 'pending' };
 
 export function usePhoneNavigation(manager: string, view: DashboardView) {
   const [pages, setPages] = useState<Partial<Record<DashboardView, Filters>>>({});

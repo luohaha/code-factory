@@ -308,6 +308,14 @@ When a phone returns to the foreground or reconnects, the dashboard refreshes th
 
 The mobile header shows the last successful sync time. If a secondary request fails during a refresh, the phone retains the previous data for that resource, shows a refresh warning and continues applying successful updates. A lost connection disables sending. Users can still read loaded messages and edit their draft.
 
+#### Phone Inbox and reading progress
+
+The phone Inbox combines failed Requirements, those waiting for confirmation or human input, and those with unread messages. Each Requirement appears once in the combined list. Category counts refer to tasks and the unread badge on each row counts messages. A separate Running filter includes all running sessions. Opening the next task replaces the current phone sheet in browser history.
+
+The first phone visit sets a time baseline. Each browser stores read positions and unread sequence numbers per Manager URL and Requirement in local storage, with an in-memory fallback. The state contains no message bodies or attachments and is independent of the RD delivery cursor. Incoming non-human messages arrive through SSE and conversation pages. A dashboard refresh checks running and recently updated tasks for messages missed during disconnection. After resuming inside a detail view, the other tasks catch up when the user returns to the list.
+
+The conversation loads earlier pages if needed to reach the first unread message. Reading progress advances through the last visible message when scrolling pauses. Background tabs, previews and the trace view do not advance it. Phone quick replies append localized text to the current draft and preserve attachments. Sending uses the existing reply or start action, and completion retains its confirmation dialog.
+
 ### Desktop and shared behavior
 
 Standalone conversation pages center the Requirement details, history, and composer in a column capped at 72 rem. On narrow screens the column uses the available width. The side gutters, header, history, and composer container use the same theme background. The Requirement header is part of the history viewport, so scrolling down moves it out of view without resizing the viewport or moving the composer. Returning to the top restores the details and configuration actions. The dashboard drawer continues to keep its header outside the scrolling history and retains its existing colors.

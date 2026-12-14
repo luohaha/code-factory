@@ -25,6 +25,7 @@ import {
   ExternalLink,
   GitBranch,
   GitPullRequest,
+  Inbox,
   LayoutDashboard,
   Languages,
   LoaderCircle,
@@ -169,6 +170,9 @@ import { I18nProvider, useI18n } from '@/lib/i18n';
 import { useTheme } from '@/lib/theme';
 import type { TranslationKey } from '@/locales/zh-CN';
 import { PhoneRequirements } from '@/components/phone-requirements';
+import { PhoneQuickReplies } from '@/components/phone-quick-replies';
+import { usePhoneInbox, usePhoneReading } from '@/hooks/use-phone-inbox';
+import { groupInbox, loadPhoneConversation, type PhoneInbox } from '@/lib/phone-inbox';
 import { bindPhoneViewport, usePhoneLayout } from '@/hooks/use-phone-layout';
 import { usePhoneNavigation, type DashboardView, type TimeRange } from '@/hooks/use-phone-navigation';
 import { PhonePreviews } from '@/lib/phone-previews';
@@ -2128,6 +2132,10 @@ function RequirementComposer({
               onCreate={onCreateAgentTimer}
               onCancel={onCancelAgentTimer}
             />
+            {phone && tools && (
+              <PhoneQuickReplies apiUrl={apiUrl} id={requirement.id} busy={busy || !canWrite} inputRef={inputRef}
+                mode={requirement.status === 'waiting_confirmation' ? 'extra' : 'all'} />
+            )}
             {!phone && <span className="truncate text-[9px] text-muted-foreground">{t('Enter to send · Up to 6 attachments')}</span>}
           </div>
           <Button type="submit" size="icon-sm" className={phone ? 'col-start-3 row-start-2 rounded-full' : 'rounded-xl'} disabled={offline || !canWrite || busy || (!message.trim() && draftAttachments.length === 0)} aria-label={t('Send reply')}>
@@ -2239,6 +2247,8 @@ function AgentTracePanel({ requirementId, runs, tracesByRun, loadedRequirementId
 
 function RequirementDetail({
   phone,
+  inbox,
+  onNext,
   connection,
   error,
   syncWarning,
@@ -2281,6 +2291,8 @@ function RequirementDetail({
   apiUrl,
 }: {
   phone: boolean;
+  inbox: PhoneInbox | null;
+  onNext?: () => void;
   connection: ConnectionState;
   error: string | null;
   syncWarning: string | null;
@@ -2364,6 +2376,15 @@ function RequirementDetail({
   const previousLatestSequenceRef = useRef(0);
   const prependScrollRef = useRef<{ firstSequence: number; height: number; top: number } | null>(null);
   const requirementId = requirement?.id;
+  const { divider, positionUnread } = usePhoneReading(
+    inbox, requirementId, scrollViewportRef, detailMode === 'conversation' && messagesReady, messages.at(-1)?.sequence,
+  );
+  const goToUnread = useCallback(() => {
+    if (!positionUnread()) return false;
+    const viewport = scrollViewportRef.current;
+    if (viewport) followsLatestRef.current = !isAwayFromConversationBottom(viewport);
+    return true;
+  }, [positionUnread]);
   const activeRdRun = runs.find((run) => run.role === 'rd' && run.status === 'running');
   const newMessageCount = newMessages && newMessages.requirementId === requirementId
     ? newMessages.count
@@ -2478,7 +2499,10 @@ function RequirementDetail({
     );
 
     if (isInitialLoad || (addedMessageCount > 0 && followsLatestRef.current)) {
-      const frame = window.requestAnimationFrame(scrollToLatest);
+      const frame = window.requestAnimationFrame(() => {
+        if (isInitialLoad && phone && goToUnread()) return;
+        scrollToLatest();
+      });
       return () => window.cancelAnimationFrame(frame);
     }
     if (addedMessageCount > 0) {
@@ -2492,7 +2516,7 @@ function RequirementDetail({
       });
       return () => window.cancelAnimationFrame(frame);
     }
-  }, [detailMode, messageLoading, messages, messagesReady, phone, requirementId, scrollToLatest]);
+  }, [detailMode, goToUnread, messageLoading, messages, messagesReady, phone, requirementId, scrollToLatest]);
 
   if (!requirement) return null;
 
@@ -2579,6 +2603,7 @@ function RequirementDetail({
           {detailMode === 'trace' ? <MessagesSquare /> : <Activity />}
         </Button>
         <Button variant="ghost" className="px-2" onClick={scrollToTop}>{t('Details')}</Button>
+        {onNext && <Button variant="secondary" className="px-2" onClick={onNext} disabled={busy}>{t('Next task')}</Button>}
       </div>
       {(offline || error || syncWarning) && (
         <div role="alert" className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 text-sm ${offline || error ? 'bg-destructive/5 text-destructive' : 'bg-amber-500/5 text-amber-800 dark:text-amber-300'}`}>
@@ -2632,7 +2657,7 @@ function RequirementDetail({
                   variant="secondary"
                   size="sm"
                   className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-background shadow-lg hover:bg-muted"
-                  onClick={scrollToLatest}
+                  onClick={() => { if (!phone || !goToUnread()) scrollToLatest(); }}
                 >
                   {newMessageCount === 1
                     ? t('New message')
@@ -2729,11 +2754,17 @@ function RequirementDetail({
               const jev = item.author === 'jev';
               const relatedRd = item.author === 'rd_agent' && item.sourceRequirementId !== null;
               const attachments = item.attachments ?? [];
+              const marker = phone && divider === item.sequence ? (
+                <span className="mb-2 flex items-center gap-2 text-xs font-medium text-sky-700 before:h-px before:flex-1 before:bg-sky-500/35 after:h-px after:flex-1 after:bg-sky-500/35 dark:text-sky-300">
+                  {t('Unread messages')}
+                </span>
+              ) : null;
               if (system) {
                 return (
-                  <article key={item.id} className="flex items-start gap-3 rounded-xl border border-sky-500/15 bg-sky-500/6 px-3.5 py-3 text-sky-950 dark:text-sky-100">
+                  <article key={item.id} data-message-sequence={phone ? item.sequence : undefined} className="flex items-start gap-3 rounded-xl border border-sky-500/15 bg-sky-500/6 px-3.5 py-3 text-sky-950 dark:text-sky-100">
                     <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md bg-sky-500/12 text-sky-600 dark:text-sky-300"><Activity className="size-3.5" /></span>
                     <div className="min-w-0 flex-1">
+                      {marker}
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-[10px] font-semibold">{t('System event')}</span>
                         <span className="shrink-0 text-[9px] text-muted-foreground">{formatTime(item.createdAt, locale)}</span>
@@ -2745,7 +2776,8 @@ function RequirementDetail({
                 );
               }
               return (
-                <article key={item.id} data-author={phone ? item.author : undefined} className={`flex gap-3 ${human ? 'flex-row-reverse' : ''}`}>
+                <article key={item.id} data-message-sequence={phone ? item.sequence : undefined} data-author={phone ? item.author : undefined} className={`flex gap-3 ${human ? 'flex-row-reverse' : ''}`}>
+                  {marker}
                   {!phone && <span className={`grid size-8 shrink-0 place-items-center rounded-xl ${human ? 'bg-primary text-primary-foreground' : reviewer ? 'bg-violet-500/12 text-violet-700 dark:text-violet-300' : jev ? 'bg-fuchsia-500/12 text-fuchsia-700 dark:text-fuchsia-300' : relatedRd ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300' : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'}`}>
                     {human ? <UserRound className="size-3.5" /> : jev ? <Sparkles className="size-3.5" /> : <Bot className="size-3.5" />}
                   </span>}
@@ -2770,24 +2802,27 @@ function RequirementDetail({
             {phone && requirement.status === 'waiting_confirmation' && (
               <div className="mt-4 space-y-2">
                 {requirement.session.lastError && <p className="text-sm wrap-anywhere text-destructive">{requirement.session.lastError}</p>}
-                <AlertDialog>
-                  <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
-                    <Check />{t('Complete')}
-                  </AlertDialogTrigger>
-                  <AlertDialogContent data-phone-form>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
-                      <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
-                      {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-                      <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
-                        {t('Complete')}
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
+                <div className="flex flex-wrap items-center gap-2">
+                  <PhoneQuickReplies mode="inline" apiUrl={apiUrl} id={requirement.id} busy={busy} inputRef={messageInputRef} />
+                  <AlertDialog>
+                    <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
+                      <Check />{t('Complete')}
+                    </AlertDialogTrigger>
+                    <AlertDialogContent data-phone-form>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
+                        <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
+                        {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+                        <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
+                          {t('Complete')}
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </div>
               </div>
             )}
             {phone && requirement.status === 'todo' && (
@@ -2867,7 +2902,8 @@ function Dashboard() {
   }, [searchOpen]);
   const { locale, setLocale, t } = useI18n();
   const { theme, setTheme } = useTheme();
-  const [view, setView] = useState<DashboardView>('requirements');
+  const [selectedView, setView] = useState<DashboardView>('requirements');
+  const view = !phone && selectedView === 'inbox' ? 'requirements' : selectedView;
   const [usageRefresh, setUsageRefresh] = useState(0);
   const [apiUrl, setApiUrl] = useState(DEFAULT_AGENT_MANAGER_URL);
   const [apiUrlReady, setApiUrlReady] = useState(false);
@@ -2947,6 +2983,7 @@ function Dashboard() {
 
   const client = useMemo(() => new AgentManagerClient(apiUrl), [apiUrl]);
   const previews = useMemo(() => new PhonePreviews(client), [client]);
+  const { inbox, unread } = usePhoneInbox(phone && apiUrlReady, client);
   const selectedRequirement = requirements.find((item) => item.id === selectedId) ?? null;
   const hasSelectedRequirement = selectedRequirement !== null;
 
@@ -3051,6 +3088,7 @@ function Dashboard() {
         batch.secondary(client.listSandboxes()),
       ]);
       setWorkspace(nextWorkspace);
+      if (inbox) void inbox.reconcile(client, nextRequirements, message => previews.record(message));
       if (nextConfiguration) setConfiguration(nextConfiguration);
       if (nextModelCatalog) setModelCatalog(nextModelCatalog);
       if (nextSandboxes) setSandboxes(nextSandboxes);
@@ -3104,7 +3142,7 @@ function Dashboard() {
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, [client, markSynced, phone, setPullRequests, setReviewRequests, t]);
+  }, [client, inbox, markSynced, phone, previews, setPullRequests, setReviewRequests, t]);
 
   const refreshTargets = useCallback(async (targets: readonly DashboardRefreshTarget[], recovering = false) => {
     if (targets.some((target) => target.scope === 'workspace')) {
@@ -3173,6 +3211,7 @@ function Dashboard() {
               while (hasMore && selectedIdRef.current === target.requirementId) {
                 const page = await client.listMessagePage(target.requirementId, { after });
                 if (selectedIdRef.current !== target.requirementId || page.items.length === 0) break;
+                inbox?.receive(target.requirementId, page.items, true);
                 setConversation((current) => applyRequirementScopedUpdate(
                   current,
                   target.requirementId,
@@ -3275,7 +3314,7 @@ function Dashboard() {
       if (!phone || (caught instanceof AgentManagerApiError && !caught.status)) setConnection('offline');
       setError(caught instanceof Error ? caught.message : t('Unable to connect to Agent Manager'));
     }
-  }, [client, markSynced, phone, reload, removeRequirementState, setPullRequests, setReviewRequests, t]);
+  }, [client, inbox, markSynced, phone, reload, removeRequirementState, setPullRequests, setReviewRequests, t]);
 
   const enqueueRefreshTargets = useCallback((targets: readonly DashboardRefreshTarget[]) => {
     if (targets.length === 0) return;
@@ -3369,6 +3408,7 @@ function Dashboard() {
       && payload.message.requirementId === event.requirementId
       && !removedRequirementIdsRef.current.has(event.requirementId)) {
       if (phone) previews.record(payload.message);
+      inbox?.receive(event.requirementId, [payload.message], true);
       if (event.requirementId === selectedIdRef.current && detailModeRef.current === 'conversation') {
         setConversation((current) => mergeSelectedConversationMessage(
           current,
@@ -3395,7 +3435,7 @@ function Dashboard() {
     setConnection('online');
     setError(null);
     markSynced();
-  }, [enqueueRefreshTargets, markSynced, notifyForEvent, phone, previews, removeRequirementState, setPullRequests, setReviewRequests]);
+  }, [enqueueRefreshTargets, inbox, markSynced, notifyForEvent, phone, previews, removeRequirementState, setPullRequests, setReviewRequests]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -3470,12 +3510,22 @@ function Dashboard() {
     };
   }, []);
 
+  // Prioritize the open conversation on resume. Catch up the other tasks once
+  // the user returns to the dashboard, even if the stream missed their events.
+  const refreshInboxOnReturn = useRef(false);
+  useEffect(() => {
+    if (!inbox || selectedId || !refreshInboxOnReturn.current) return;
+    refreshInboxOnReturn.current = false;
+    void reload(false);
+  }, [inbox, reload, selectedId]);
+
   const syncPhone = useCallback(() => {
     if (!phone || !apiUrlReady) return;
     if (!selectedId || !hasSelectedRequirement) {
       void reload(false);
       return;
     }
+    refreshInboxOnReturn.current = true;
     const targets: DashboardRefreshTarget[] = [
       { scope: 'requirement', requirementId: selectedId, includeRuns: true },
       { scope: 'pull_requests', requirementId: selectedId },
@@ -3553,7 +3603,8 @@ function Dashboard() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setMessageLoading(true);
-      client.listMessagePage(selectedId)
+      const request = inbox ? loadPhoneConversation(client, selectedId, inbox, () => cancelled) : client.listMessagePage(selectedId);
+      request
         .then((page) => {
           if (!cancelled && selectedIdRef.current === selectedId
             && detailModeRef.current === 'conversation'
@@ -3581,7 +3632,7 @@ function Dashboard() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [client, detailMode, enqueueRefreshTargets, hasSelectedRequirement, messageRetry, selectedId, t]);
+  }, [client, detailMode, enqueueRefreshTargets, hasSelectedRequirement, inbox, messageRetry, selectedId, t]);
 
   const loadOlderMessages = useCallback(async () => {
     const requirementId = selectedIdRef.current;
@@ -4077,7 +4128,7 @@ function Dashboard() {
     : selectedWorkspace?.status === 'unreachable' ? 'Unreachable' : 'Unknown';
   const workspaceLabel = workspace?.root ?? t('Workspace not connected');
   const workspaceName = workspace?.root.split(/[\\/]/).filter(Boolean).at(-1) ?? workspaceLabel;
-  const viewTitle: TranslationKey = view === 'requirements'
+  const viewTitle: TranslationKey = view === 'inbox' ? 'Inbox' : view === 'requirements'
     ? (locale === 'en' ? 'Requirements' : 'Requirement workflow')
     : view === 'relationships' ? 'Requirement tree'
     : view === 'pull_requests' ? 'Pull Requests' : view === 'sessions' ? 'RD Agent Sessions' : view === 'sandboxes' ? 'Workspaces' : 'Scheduled wake-ups';
@@ -4086,7 +4137,7 @@ function Dashboard() {
     : view === 'timers'
     ? 'Search timers or Requirements'
     : 'Search requirements, IDs, conversations, or PR URLs';
-  const boardLabel: TranslationKey = view === 'requirements'
+  const boardLabel: TranslationKey = view === 'inbox' ? 'Inbox' : view === 'requirements'
     ? 'Requirement board'
     : view === 'relationships' ? 'Requirement relationship tree'
     : view === 'pull_requests' ? 'Pull Request board' : view === 'sessions' ? 'Agent Session board' : view === 'sandboxes' ? 'Workspace board' : 'Timer board';
@@ -4103,12 +4154,19 @@ function Dashboard() {
             : 'Turn on desktop notifications';
 
   const phoneBoard = phone && !standaloneId;
+  const inboxGroups = useMemo(() => phoneBoard ? groupInbox(requirements, unread) : null, [phoneBoard, requirements, unread]);
+  const activeInbox = view === 'inbox' && inboxGroups
+    ? normalizedQuery || provider !== 'all' ? groupInbox(filteredRequirements, unread) : inboxGroups
+    : null;
+  const queue = activeInbox?.[navigation.filters.inbox] ?? [];
+  const currentIndex = queue.findIndex(item => item.id === selectedId);
+  const nextItem = queue[currentIndex + 1] ?? queue[0];
   const syncTime = phone && lastSynced ? t('Last synced {time}', {
     time: lastSynced.toLocaleTimeString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
   }) : null;
   const phoneSearch = phoneBoard && view !== 'usage' && (searchOpen || !!query);
   const showPhoneProvider = view !== 'pull_requests' && view !== 'sandboxes' && (phoneSearch || provider !== 'all');
-  const showPhoneRange = view !== 'requirements' && view !== 'sandboxes' && (phoneSearch || timeRange !== 'all');
+  const showPhoneRange = view !== 'requirements' && view !== 'inbox' && view !== 'sandboxes' && (phoneSearch || timeRange !== 'all');
   const tools = (
     <>
       {!standaloneId ? <Button
@@ -4164,7 +4222,14 @@ function Dashboard() {
     <Button variant={view === next ? 'secondary' : 'ghost'} className="h-12 min-w-0 flex-col gap-1 px-0 text-xs"
       aria-current={view === next ? 'page' : undefined}
       onClick={() => { navigation.leaveFor(next); setView(next); setToolsOpen(false); setSearchOpen(false); }}>
-      <Icon />{t(label)}
+      <span className="relative">
+        <Icon />
+        {next === 'inbox' && !!inboxGroups?.pending.length && (
+          <span aria-hidden="true" className="absolute -top-1.5 left-3 min-w-4 rounded-full bg-sky-700 px-1 text-[10px] leading-4 font-semibold text-white">
+            {inboxGroups.pending.length > 99 ? '99+' : inboxGroups.pending.length}
+          </span>
+        )}
+      </span>{t(label)}
     </Button>
   );
 
@@ -4215,8 +4280,9 @@ function Dashboard() {
                 <div className="flex flex-wrap justify-center gap-1 [&_button]:size-11 [&_button]:px-0 [&_button_span]:hidden">{tools}</div>
               </div>
             )}
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-5 gap-1">
               {phoneLink('requirements', 'Board', LayoutDashboard)}
+              {phoneLink('inbox', 'Inbox', Inbox)}
               {phoneLink('sessions', 'Sessions', Activity)}
               {phoneLink('pull_requests', 'PRs', GitPullRequest)}
               <Button variant={toolsOpen ? 'secondary' : 'ghost'} className="h-12 flex-col gap-1 text-xs" aria-expanded={toolsOpen}
@@ -4387,11 +4453,15 @@ function Dashboard() {
       )}
 
       <section className={phone ? 'phone-board' : 'kanban-scroll overflow-x-auto'} aria-label={t(boardLabel)}>
-        {phone && (view === 'requirements' || view === 'sessions') ? (
+        {phone && (view === 'requirements' || view === 'sessions' || view === 'inbox') ? (
           <PhoneRequirements key={apiUrl} previews={previews} items={view === 'sessions' ? filteredSessions : filteredRequirements}
+            unread={unread}
+            inbox={activeInbox ? {
+              groups: activeInbox, filter: navigation.filters.inbox, select: inbox => navigation.update({ inbox }),
+            } : undefined}
             selection={navigation.filters.selection} onSelect={selection => navigation.update({ selection })}
             matches={normalizedQuery ? searchMatchByRequirement : null} loading={loading} searching={searching}
-            onOpen={id => openRequirementDetail(id, view)} age={value => formatAge(value, t)}
+            onOpen={id => openRequirementDetail(id, view === 'sessions' ? 'sessions' : 'requirements')} age={value => formatAge(value, t)}
             sessions={view === 'sessions' ? {
               configuration: agentConfigurationLabel,
               identifiers: item => `REQ-${shortId(item.id)} · ses-${shortId(item.session.id)}`,
@@ -4787,6 +4857,8 @@ function Dashboard() {
 
       <RequirementDetail
         phone={phone}
+        inbox={inbox}
+        onNext={nextItem && nextItem.id !== selectedId ? () => openRequirementDetail(nextItem.id) : undefined}
         connection={connection}
         error={error}
         syncWarning={syncWarning && t(syncWarning)}
