@@ -402,6 +402,8 @@ export const zhCN = {
   'Unable to connect to Agent Manager': '无法连接 Agent Manager',
   'Failed to load messages': '消息加载失败',
   'Failed to load scheduled wake-ups': '定时唤醒加载失败',
+  'Some data could not be refreshed': '部分数据未能刷新',
+  'Show all sessions': '查看全部会话',
   'This action conflicts with the current state. Refresh and try again.': '当前操作与现有状态冲突，请刷新后重试。',
   'Operation failed': '操作失败',
   'Failed to request a review': '发起审查失败',
