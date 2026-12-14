@@ -38,6 +38,8 @@ Each requirement has its own persistent agent session. You can [steer the agent]
 
 ### Usage
 
+On a phone, **Board** groups tasks into **Needs attention**, **Running**, and **All**. Search covers all three groups. Tap a task for a full-screen conversation, use **Details** to jump to the requirement and its PRs, or tap the activity icon for the Agent trace. Return inserts a line break. Tap the send button to submit. After a connection interruption, check the conversation before resending a saved draft.
+
 Open **Usage** to check Codex and Claude Code subscription limits and reset times. Compare the last 7 or 30 days of recorded tokens by requirement, model, or role. The page counts retained runs from this Manager and shows how many reported usage. Recording starts with the upgrade.
 
 Use **Refresh** in the top bar to update both quotas and token statistics without changing your filters. **Refresh quotas** updates only the account limits.

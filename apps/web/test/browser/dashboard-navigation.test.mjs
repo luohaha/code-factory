@@ -107,6 +107,179 @@ for (const [locale, width] of [['zh-CN', 320], ['en', 1280]]) {
   });
 }
 
+async function phoneFixture(t) {
+  const context = await browser.newContext({
+    locale: 'zh-CN', viewport: { width: 393, height: 659 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce',
+  });
+  t.after(() => context.close());
+  context.setDefaultTimeout(10_000);
+  const data = detailFixture();
+  const active = data.requirement;
+  const old = {
+    ...active, id: 'req_old', title: '很早以前创建的任务', status: 'waiting_confirmation',
+    createdAt: new Date(Date.now() - 14 * 86400000).toISOString(),
+    session: { ...active.session, id: 'ses_old', requirementId: 'req_old', state: 'failed', lastError: '验证失败' },
+  };
+  const messages = Array.from({ length: 24 }, (_, i) => ({
+    id: 'msg_' + i, sequence: i + 1, requirementId: active.id, sourceRequirementId: null,
+    body: '进度更新 ' + i + ' 已检查导入设置和回滚情况。', attachments: [], author: 'rd_agent', createdAt: active.createdAt,
+  }));
+  const requests = [];
+  await context.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor() {
+        super();
+        window.testStream = this;
+        queueMicrotask(() => this.onopen?.(new Event('open')));
+      }
+      close() {}
+    };
+  });
+  await context.route('**/api/**', route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    requests.push({ pathname, searchParams, method: route.request().method() });
+    if (pathname === '/api/requirements') return route.fulfill({ json: { items: [active, old] } });
+    if (pathname === '/api/search') return route.fulfill({ json: {
+      items: [{ requirementId: active.id, kind: 'message', excerpt: '匹配的历史消息' }],
+    } });
+    if (pathname.endsWith('/messages')) {
+      const after = Number(searchParams.get('after'));
+      const items = messages.filter(item => item.sequence > after).slice(-Number(searchParams.get('limit')));
+      return route.fulfill({ json: { items, hasMore: false } });
+    }
+    if (pathname.endsWith('/reply')) return route.fulfill({ status: 503, json: { error: '未收到发送回执' } });
+    return route.fulfill({ json: data.reply(pathname) });
+  });
+  const page = await context.newPage();
+  await page.goto(baseUrl);
+  const button = name => page.getByRole('button', { name, exact: typeof name === 'string' });
+  await page.getByRole('heading', { name: old.title }).waitFor();
+  return { page, button, requests, active, old, messages };
+}
+
+void test('phone board surfaces old failures, searches across states, and retains selection on back', async t => {
+  const { page, button, active, old, messages } = await phoneFixture(t);
+  assert.equal(await button(/待处理 1/).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByRole('heading', { name: old.title }).count(), 1);
+  assert.equal(await page.getByRole('heading', { name: active.title }).count(), 0);
+  await button('搜索').tap();
+  await page.locator('input[type="search"]:focus').waitFor();
+  await page.getByRole('searchbox').fill('回滚');
+  await page.getByText('匹配的历史消息').waitFor();
+  const provider = page.getByLabel('筛选 Agent');
+  await provider.selectOption('codex');
+  await button('搜索').tap();
+  assert.equal(await provider.isVisible(), true);
+  await provider.selectOption('all');
+  await provider.waitFor({ state: 'hidden' });
+  await button(/执行中 1/).tap();
+  await page.getByText(messages.at(-1).body).waitFor();
+  await page.getByRole('heading', { name: active.title }).tap();
+  await page.getByRole('dialog').locator('textarea').waitFor();
+  await button('Agent 执行轨迹').tap();
+  await button('对话').waitFor();
+  assert.equal(await page.locator('textarea').count(), 0);
+  await button('对话').tap();
+  await page.getByRole('dialog').locator('textarea').waitFor();
+  await page.goBack();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await button(/执行中 1/).getAttribute('aria-pressed'), 'true');
+});
+
+void test('phone composer follows the keyboard, preserves drafts and catches up without replaying sends', async t => {
+  const { page, button, active, requests, messages } = await phoneFixture(t);
+  await button(/执行中 1/).tap();
+  await page.getByRole('heading', { name: active.title }).tap();
+  const dialog = page.getByRole('dialog');
+  const viewport = dialog.locator('[data-slot=scroll-area-viewport]');
+  const input = dialog.locator('textarea');
+  const send = button('发送回复');
+  await dialog.getByText(messages.at(-1).body).waitFor();
+  const atBottom = () => page.waitForFunction(() => {
+    const el = document.querySelector('[data-slot=scroll-area-viewport]');
+    return el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+  });
+  await atBottom();
+  assert.ok((await viewport.boundingBox()).height >= 520);
+  assert.ok((await send.boundingBox()).width >= 44);
+  assert.equal(await input.evaluate(el => getComputedStyle(el).fontSize), '16px');
+  await button('详情').tap();
+  await page.waitForFunction(() => document.querySelector('[data-slot=scroll-area-viewport]').scrollTop === 0);
+  await button('返回底部').tap();
+  await atBottom();
+  // Model iOS's smaller visual viewport with an unchanged layout viewport.
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'height', { value: 400, configurable: true });
+    Object.defineProperty(window.visualViewport, 'offsetTop', { value: 20, configurable: true });
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await atBottom();
+  const bounds = await input.boundingBox();
+  assert.ok(bounds.y + bounds.height <= 420);
+  assert.ok((await viewport.boundingBox()).height >= 270);
+  await input.fill('第一行');
+  await input.press('Enter');
+  assert.equal(await input.inputValue(), '第一行\n');
+  const sends = () => requests.filter(item => item.method === 'POST');
+  assert.equal(sends().length, 0);
+  await send.tap();
+  await dialog.getByText('未收到发送回执').waitFor();
+  await page.evaluate(() => window.testStream.onerror(new Event('error')));
+  await button('重新连接').waitFor();
+  assert.equal(await send.isDisabled(), true);
+  messages.push({ ...messages.at(-1), id: 'msg_late', sequence: 25, body: '断开期间的消息' });
+  await button('重新连接').tap();
+  await dialog.getByText('断开期间的消息').waitFor();
+  assert.ok(requests.some(item => item.searchParams.get('after') === '24'));
+  assert.equal(await input.inputValue(), '第一行\n');
+  assert.equal(sends().length, 1);
+  messages.push({ ...messages.at(-1), id: 'msg_resume', sequence: 26, body: '回到前台后的消息' });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await dialog.getByText('回到前台后的消息').waitFor();
+  await button('返回看板').tap();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: active.title }).tap();
+  await page.waitForFunction(() => document.querySelector('textarea')?.value.startsWith('第一行'));
+  assert.equal(sends().length, 1);
+});
+
+void test('phone task controls support confirmation, attachments, and a successful reply', async t => {
+  const { page, button, old, active, messages } = await phoneFixture(t);
+  await page.getByRole('heading', { name: old.title }).tap();
+  await button('完成').tap();
+  await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).tap();
+  await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
+  await button('返回看板').tap();
+  await button(/执行中 1/).tap();
+  await page.getByRole('heading', { name: active.title }).tap();
+  const input = page.getByRole('dialog').locator('textarea');
+  await button('消息工具').tap();
+  await button('添加附件').waitFor();
+  await button('定时唤醒').waitFor();
+  const payloads = [];
+  await page.route('**/api/requirements/*/reply', route => {
+    const body = route.request().postDataJSON();
+    payloads.push(body);
+    return route.fulfill({ json: {
+      requirement: active,
+      message: { ...messages.at(-1), id: 'msg_sent', sequence: 25, author: 'human', body: body.message },
+    } });
+  });
+  await input.fill('请继续验证。');
+  await button('发送回复').tap();
+  await page.getByLabel('活动与对话').getByText('请继续验证。', { exact: true }).waitFor();
+  assert.deepEqual(payloads, [{ message: '请继续验证。', attachmentIds: [] }]);
+  await page.waitForFunction(() => document.querySelector('textarea')?.value === '');
+  await page.setViewportSize({ width: 852, height: 393 });
+  assert.equal((await page.getByRole('dialog').boundingBox()).width, 852);
+  await button('返回看板').tap();
+  await button('新建需求').tap();
+  assert.ok(await button('创建').evaluate(el => el.offsetHeight >= 44));
+  assert.equal(await page.locator('#requirement-provider').isVisible(), false);
+  await button(/Agent 设置/).tap();
+  await page.locator('#requirement-provider').waitFor();
+});
+
 const views = [
   ['Board', '需求', 'Requirements', '需求工作流'],
   ['Sessions', '会话', 'RD Agent Sessions', 'RD Agent 会话'],
@@ -150,7 +323,13 @@ for (const locale of ['en', 'zh-CN']) {
 
       const chinese = locale === 'zh-CN';
       const navigation = page.getByRole('navigation', { name: chinese ? '主导航' : 'Main navigation', exact: true });
-      await page.getByRole('heading', { name: chinese ? '待确认' : 'To confirm', exact: true }).waitFor();
+      const more = navigation.getByRole('button', { name: chinese ? '更多' : 'More', exact: true });
+      if (mobile) {
+        await navigation.getByRole('button', { name: chinese ? '需求' : 'Board', exact: true }).waitFor();
+        assert.equal(await page.getByRole('button', { name: chinese ? /执行中 1/ : /Running 1/ }).getAttribute('aria-pressed'), 'true');
+      } else {
+        await page.getByRole('heading', { name: chinese ? '待确认' : 'To confirm', exact: true }).waitFor();
+      }
       assert.equal(await navigation.evaluate((nav) => nav.scrollWidth <= nav.clientWidth), true);
       if (viewport.width >= 1280) {
         const workspace = page.locator('main > header').getByTitle('/demo/code-factory', { exact: true });
@@ -161,9 +340,13 @@ for (const locale of ['en', 'zh-CN']) {
         assert.equal(new Set(tops).size, 1);
       }
       for (const [englishButton, chineseButton, englishTitle, chineseTitle] of views) {
+        if (mobile && ['Tree', 'Timers', 'Workspaces'].includes(englishButton)) await more.tap();
         await navigation.getByRole('button', { name: chinese ? chineseButton : englishButton, exact: true }).click();
         await page.getByRole('heading', { name: chinese ? chineseTitle : englishTitle, exact: true }).waitFor();
         assert.equal(await page.getByText(removedCopy[englishButton][chinese ? 1 : 0]).count(), 0, englishButton);
+        if (mobile) {
+          assert.equal(await page.locator('.phone-board').evaluate(el => el.scrollWidth <= el.clientWidth), true, englishButton);
+        }
       }
 
       const header = page.locator('main > header');
@@ -183,6 +366,7 @@ for (const locale of ['en', 'zh-CN']) {
         }
       }
 
+      if (mobile) await more.tap();
       await header.getByRole('button', { name: chinese ? 'Agent Manager 配置' : 'Agent Manager configuration', exact: true }).click();
       await page.getByRole('dialog').getByRole('heading', { name: chinese ? 'Agent Manager 配置' : 'Agent Manager configuration', exact: true }).waitFor();
       await page.keyboard.press('Escape');
