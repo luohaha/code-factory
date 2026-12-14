@@ -174,7 +174,7 @@ import { PhoneQuickReplies } from '@/components/phone-quick-replies';
 import { usePhoneInbox, usePhoneReading } from '@/hooks/use-phone-inbox';
 import { groupInbox, loadPhoneConversation, type PhoneInbox } from '@/lib/phone-inbox';
 import { bindPhoneViewport, usePhoneLayout } from '@/hooks/use-phone-layout';
-import { usePhoneNavigation, type DashboardView, type TimeRange } from '@/hooks/use-phone-navigation';
+import { timeRangeOptions, usePhoneNavigation, type DashboardView, type TimeRange } from '@/hooks/use-phone-navigation';
 import { PhonePreviews } from '@/lib/phone-previews';
 import { RequirementTreeView } from '@/components/requirement-tree-view';
 
@@ -198,14 +198,6 @@ function refreshBatch(phone: boolean) {
 }
 
 const UsageDashboard = lazy(() => import('@/components/usage-dashboard'));
-
-const timeRangeOptions: Array<{ value: TimeRange; label: TranslationKey }> = [
-  { value: '1d', label: 'Last 24 hours' },
-  { value: '7d', label: 'Last 7 days' },
-  { value: '30d', label: 'Last 30 days' },
-  { value: '90d', label: 'Last 90 days' },
-  { value: 'all', label: 'All time' },
-];
 
 const timeRangeMilliseconds: Record<Exclude<TimeRange, 'all'>, number> = {
   '1d': 24 * 60 * 60 * 1_000,
@@ -2133,8 +2125,7 @@ function RequirementComposer({
               onCancel={onCancelAgentTimer}
             />
             {phone && tools && (
-              <PhoneQuickReplies apiUrl={apiUrl} id={requirement.id} busy={busy || !canWrite} inputRef={inputRef}
-                mode={requirement.status === 'waiting_confirmation' ? 'extra' : 'all'} />
+              <PhoneQuickReplies apiUrl={apiUrl} id={requirement.id} busy={busy || !canWrite} inputRef={inputRef} />
             )}
             {!phone && <span className="truncate text-[9px] text-muted-foreground">{t('Enter to send · Up to 6 attachments')}</span>}
           </div>
@@ -2802,27 +2793,24 @@ function RequirementDetail({
             {phone && requirement.status === 'waiting_confirmation' && (
               <div className="mt-4 space-y-2">
                 {requirement.session.lastError && <p className="text-sm wrap-anywhere text-destructive">{requirement.session.lastError}</p>}
-                <div className="flex flex-wrap items-center gap-2">
-                  <PhoneQuickReplies mode="inline" apiUrl={apiUrl} id={requirement.id} busy={busy} inputRef={messageInputRef} />
-                  <AlertDialog>
-                    <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
-                      <Check />{t('Complete')}
-                    </AlertDialogTrigger>
-                    <AlertDialogContent data-phone-form>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
-                        <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
-                        {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-                        <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
-                          {t('Complete')}
-                        </AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                </div>
+                <AlertDialog>
+                  <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
+                    <Check />{t('Complete')}
+                  </AlertDialogTrigger>
+                  <AlertDialogContent data-phone-form>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
+                      <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
+                      {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+                      <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
+                        {t('Complete')}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </div>
             )}
             {phone && requirement.status === 'todo' && (
@@ -2961,7 +2949,7 @@ function Dashboard() {
     setReviewRequestsState((current) => update(current)
       .filter((review) => !unregisteredPullRequestIdsRef.current.has(review.pullRequestId)));
   }, []);
-  const navigation = usePhoneNavigation(apiUrl, view);
+  const navigation = usePhoneNavigation(phone && apiUrlReady ? apiUrl : null, view);
   const [desktopQuery, setQuery] = useState('');
   const query = phone ? navigation.filters.query : desktopQuery;
   const [searchResponse, setSearchResponse] = useState<{ query: string; items: SearchResultDto[] }>({ query: '', items: [] });
@@ -4166,7 +4154,10 @@ function Dashboard() {
   }) : null;
   const phoneSearch = phoneBoard && view !== 'usage' && (searchOpen || !!query);
   const showPhoneProvider = view !== 'pull_requests' && view !== 'sandboxes' && (phoneSearch || provider !== 'all');
-  const showPhoneRange = view !== 'requirements' && view !== 'inbox' && view !== 'sandboxes' && (phoneSearch || timeRange !== 'all');
+  const showPhoneRange = view !== 'inbox' && view !== 'sandboxes'
+    && (phoneSearch || (view !== 'requirements' && timeRange !== 'all'));
+  const boardRangeLabel = phoneBoard && view === 'requirements' && !phoneSearch
+    ? timeRangeOptions.find(option => option.value === timeRange)?.label : null;
   const tools = (
     <>
       {!standaloneId ? <Button
@@ -4242,7 +4233,17 @@ function Dashboard() {
           <div className="flex items-center gap-1 px-3 py-1.5">
             <Image src="/logo.svg" alt="" width={28} height={28} className="mr-1 size-7" />
             <div className="min-w-0 flex-1">
-              <h1 className="truncate text-base leading-5 font-semibold">{t(view === 'usage' ? 'Usage' : viewTitle)}</h1>
+              <div className="@container flex items-baseline gap-2">
+                <h1 className="truncate text-base leading-5 font-semibold">{t(view === 'usage' ? 'Usage' : viewTitle)}</h1>
+                {boardRangeLabel && (
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    <span className="@max-[13rem]:hidden">{t(boardRangeLabel)}</span>
+                    <span className="@min-[13rem]:hidden">
+                      {timeRange === 'all' ? t('All') : formatDuration(timeRangeMilliseconds[timeRange] / 1000, t)}
+                    </span>
+                  </span>
+                )}
+              </div>
               <div className={`flex items-center gap-x-1.5 text-xs text-muted-foreground ${connection !== 'online' ? 'flex-wrap' : ''}`}>
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className={`size-1.5 shrink-0 rounded-full ${connection === 'online' ? 'bg-emerald-500' : 'bg-rose-500'}`} />

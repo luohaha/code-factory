@@ -1,10 +1,17 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentProvider } from '@/lib/agent-manager-client';
 import type { RequirementDetailSourceView } from '@/lib/conversation-scroll';
 import type { InboxFilter } from '@/lib/phone-inbox';
 
 export type DashboardView = RequirementDetailSourceView | 'usage' | 'inbox';
-export type TimeRange = '1d' | '7d' | '30d' | '90d' | 'all';
+export const timeRangeOptions = [
+  { value: '1d', label: 'Last 24 hours' },
+  { value: '7d', label: 'Last 7 days' },
+  { value: '30d', label: 'Last 30 days' },
+  { value: '90d', label: 'Last 90 days' },
+  { value: 'all', label: 'All time' },
+] as const;
+export type TimeRange = typeof timeRangeOptions[number]['value'];
 export type PhoneFilter = 'attention' | 'running' | 'all';
 
 interface Filters {
@@ -17,14 +24,36 @@ interface Filters {
 
 const defaults: Filters = { query: '', provider: 'all', range: 'all', selection: null, inbox: 'pending' };
 
-export function usePhoneNavigation(manager: string, view: DashboardView) {
+function boardRange(key: string | null): TimeRange {
+  if (key) {
+    try {
+      const saved = window.localStorage.getItem(key);
+      return timeRangeOptions.find(option => option.value === saved)?.value ?? '7d';
+    } catch {
+      // The phone can still filter in memory when storage is unavailable.
+    }
+  }
+  return '7d';
+}
+
+export function usePhoneNavigation(manager: string | null, view: DashboardView) {
   const [pages, setPages] = useState<Partial<Record<DashboardView, Filters>>>({});
   const offsets = useRef(new Map<DashboardView, number>());
   const pending = useRef<number | null>(null);
-  const filters = pages[view] ?? defaults;
+  const rangeKey = manager ? 'code-factory.phone-board-range:' + manager : null;
+  const boardDefaults = useMemo(() => ({ ...defaults, range: boardRange(rangeKey) }), [rangeKey]);
+  const initial = view === 'requirements' ? boardDefaults : defaults;
+  const filters = pages[view] ?? initial;
 
   function update(next: Partial<Filters>) {
-    setPages(current => ({ ...current, [view]: { ...(current[view] ?? defaults), ...next } }));
+    if (view === 'requirements' && next.range && rangeKey) {
+      try {
+        window.localStorage.setItem(rangeKey, next.range);
+      } catch {
+        // Keep the selection for the current page even if the write fails.
+      }
+    }
+    setPages(current => ({ ...current, [view]: { ...(current[view] ?? initial), ...next } }));
     window.scrollTo(0, 0);
   }
 
