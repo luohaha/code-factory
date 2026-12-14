@@ -1,7 +1,7 @@
 'use client';
 
 import Image from 'next/image';
-import { lazy, memo, type RefObject, Suspense, type SyntheticEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, type RefObject, Suspense, type SyntheticEvent, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { version } from '@/package.json';
@@ -19,6 +19,7 @@ import {
   CircleDot,
   Clock3,
   Download,
+  Ellipsis,
   FileText,
   FolderGit2,
   ExternalLink,
@@ -167,6 +168,8 @@ import {
 import { I18nProvider, useI18n } from '@/lib/i18n';
 import { useTheme } from '@/lib/theme';
 import type { TranslationKey } from '@/locales/zh-CN';
+import { PhoneRequirements } from '@/components/phone-requirements';
+import { bindPhoneViewport, usePhoneLayout } from '@/hooks/use-phone-layout';
 import { RequirementTreeView } from '@/components/requirement-tree-view';
 
 type ConnectionState = 'connecting' | 'online' | 'reconnecting' | 'offline';
@@ -1228,6 +1231,9 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const phone = usePhoneLayout();
+  const [advanced, setAdvanced] = useState(false);
+  const hideSettings = phone && !advanced;
   const [provider, setProvider] = useState<AgentProvider>('codex');
   const [model, setModel] = useState('');
 
@@ -1255,6 +1261,7 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
       formElement.reset();
       setProvider('codex');
       setModel('');
+      setAdvanced(false);
       setOpen(false);
     } catch {
       // The parent surfaces the API error while the dialog keeps the entered values.
@@ -1268,7 +1275,7 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
       <DialogTrigger render={<Button size="sm" className="max-[390px]:size-8 max-[390px]:px-0" disabled={disabled} aria-label={t('New requirement')} title={t('New requirement')} />}>
         <Plus data-icon="inline-start" /><span className="max-[390px]:hidden">{t('New')}</span>
       </DialogTrigger>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-w-lg">
+      <DialogContent data-phone-form={phone || undefined} className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-w-lg">
         <form className="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col" onSubmit={submit}>
           <DialogHeader className="shrink-0 px-4 pt-4 pr-12">
             <DialogTitle>{t('New requirement')}</DialogTitle>
@@ -1289,7 +1296,13 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
                   placeholder={t('Feature work, validation, or performance goals')}
                 />
               </Field>
-              <Field>
+              {phone && (
+                <Button variant="outline" type="button" className="h-11" aria-expanded={advanced}
+                  disabled={provider === 'native-agent' && !model} onClick={() => setAdvanced(!advanced)}>
+                  <Settings2 />{t('Agent settings')} · {providerLabel(provider)}
+                </Button>
+              )}
+              <Field className={hideSettings ? 'hidden' : undefined}>
                 <FieldLabel htmlFor="requirement-provider">{t('RD Agent')}</FieldLabel>
                 <NativeSelect
                   id="requirement-provider"
@@ -1306,7 +1319,7 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
                   <NativeSelectOption value="native-agent">Native Agent</NativeSelectOption>
                 </NativeSelect>
               </Field>
-              <Field>
+              <Field className={hideSettings ? 'hidden' : undefined}>
                 <FieldLabel htmlFor="requirement-model">{t(provider === 'native-agent' ? 'API profile' : 'Model')}</FieldLabel>
                 {provider === 'native-agent' ? <NativeProfileSelect client={client} active={open} id="requirement-model"
                   value={model} onChange={setModel} disabled={submitting} /> : <AgentModelSelect
@@ -1318,7 +1331,7 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
                   onChange={setModel}
                 />}
               </Field>
-              <Field>
+              <Field className={hideSettings ? 'hidden' : undefined}>
                 <FieldLabel htmlFor="requirement-reasoning-effort">{t('Reasoning effort')}</FieldLabel>
                 <NativeSelect id="requirement-reasoning-effort" name="reasoningEffort" className="w-full" defaultValue="">
                   <NativeSelectOption value="">{t('Default reasoning')}</NativeSelectOption>
@@ -1329,7 +1342,7 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
                   <NativeSelectOption value="max">Max</NativeSelectOption>
                 </NativeSelect>
               </Field>
-              <Field>
+              <Field className={hideSettings ? 'hidden' : undefined}>
                 <FieldLabel htmlFor="requirement-sandbox">{t('Workspace')}</FieldLabel>
                 <NativeSelect key={provider} id="requirement-sandbox" name="sandboxId" className="w-full" defaultValue="">
                   {sandboxes.filter((sandbox) => sandbox.id === 'local' || sandbox.kind === 'local' || provider === 'native-agent')
@@ -1898,6 +1911,8 @@ function ComposerAttachment({ attachment, onRemove }: { attachment: DraftAttachm
 
 // Keep draft subscriptions below RequirementDetail so typing does not re-render the conversation history.
 function RequirementComposer({
+  phone,
+  offline,
   apiUrl,
   requirement,
   agentTimers,
@@ -1912,6 +1927,8 @@ function RequirementComposer({
   onCancelAgentTimer,
   onSent,
 }: {
+  phone: boolean;
+  offline: boolean;
   apiUrl: string;
   requirement: RequirementDto;
   agentTimers: AgentTimerDto[];
@@ -1931,6 +1948,15 @@ function RequirementComposer({
   const { t } = useI18n();
   const { draft, ready, storageUnavailable, updateDraft, flushDraft, clearSentDraft } = useRequirementDraft(apiUrl, requirement.id);
   const { message, attachments: draftAttachments } = draft;
+  const [tools, setTools] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!phone || !input || CSS.supports('field-sizing', 'content')) return;
+    input.style.height = 'auto';
+    input.style.height = input.scrollHeight + 'px';
+    return () => { input.style.removeProperty('height'); };
+  }, [inputRef, message, phone]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
@@ -1939,18 +1965,21 @@ function RequirementComposer({
   async function submit(event: SyntheticEvent<HTMLFormElement, SubmitEvent>) {
     event.preventDefault();
     const body = message.trim();
-    if ((!body && draftAttachments.length === 0) || !canWrite || busy || submittingRef.current) return;
+    if (offline || (!body && draftAttachments.length === 0) || !canWrite || busy || submittingRef.current) return;
     submittingRef.current = true;
     const attachmentFiles = draftAttachments.map((attachment) => attachment.file);
     try {
+      setSendFailed(false);
       await flushDraft();
       if (requirement.status === 'todo') await onStart(body || undefined, attachmentFiles);
       else await onReply(body, attachmentFiles);
       await clearSentDraft(draft);
+      setTools(false);
       onSent();
       setAttachmentError(null);
     } catch {
-      // Keep the reply in the editor so it can be retried.
+      // A dropped response can mean the reply was accepted. Never retry it automatically.
+      setSendFailed(true);
     } finally {
       submittingRef.current = false;
     }
@@ -1983,8 +2012,9 @@ function RequirementComposer({
   }
 
   return (
-    <div className={`max-h-[60dvh] min-h-0 shrink-0 overflow-y-auto border-t border-border px-4 py-3 sm:px-6 ${standalone ? 'bg-background' : 'bg-card'}`}>
-      {requirement.status === 'waiting_confirmation' ? (
+    <div className={phone ? 'phone-composer' : `max-h-[60dvh] min-h-0 shrink-0 overflow-y-auto border-t border-border px-4 py-3 sm:px-6 ${standalone ? 'bg-background' : 'bg-card'}`}>
+      {phone && sendFailed && <p role="alert" className="mb-2 text-xs text-destructive">{t('Check the conversation before sending again.')}</p>}
+      {!phone && requirement.status === 'waiting_confirmation' ? (
         <div className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border border-violet-500/15 bg-violet-500/7 px-3 py-2 text-[10px] text-violet-700 dark:text-violet-300">
           <span>{t(requirement.session.state === 'failed'
             ? 'The RD Run failed. Review the error, retry, or confirm the Requirement if the work is complete.'
@@ -1993,11 +2023,11 @@ function RequirementComposer({
         </div>
       ) : null}
       <form
-        className="rounded-2xl border border-input bg-background p-2 shadow-[0_3px_16px_oklch(0.18_0.02_255/0.07)] transition focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/15"
+        className={phone ? undefined : 'rounded-2xl border border-input bg-background p-2 shadow-[0_3px_16px_oklch(0.18_0.02_255/0.07)] transition focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/15'}
         onSubmit={submit}
       >
         {draftAttachments.length > 0 ? (
-          <div className="mb-1.5 flex gap-2 overflow-x-auto px-1 pt-1">
+          <div className="col-span-full mb-1.5 flex gap-2 overflow-x-auto px-1 pt-1">
             {draftAttachments.map((attachment) => (
               <ComposerAttachment key={attachment.id} attachment={attachment} onRemove={() => removeAttachment(attachment.id)} />
             ))}
@@ -2005,9 +2035,14 @@ function RequirementComposer({
         ) : null}
         <Textarea
           ref={inputRef}
+          rows={phone ? 1 : undefined}
+          onFocus={phone ? () => setTools(false) : undefined}
           aria-label={t('Reply to RD Agent')}
           value={message}
-          onChange={(event) => updateDraft({ ...draft, message: event.target.value })}
+          onChange={(event) => {
+            if (sendFailed) setSendFailed(false);
+            updateDraft({ ...draft, message: event.target.value });
+          }}
           onPaste={(event) => {
             const attachments = Array.from(event.clipboardData.files);
             if (attachments.length === 0) return;
@@ -2021,14 +2056,14 @@ function RequirementComposer({
             addAttachments(Array.from(event.dataTransfer.files));
           }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (!phone && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             }
           }}
           disabled={!canWrite || busy}
           className="max-h-[min(9rem,20dvh)] min-h-14 resize-none border-0 bg-transparent px-2 py-1.5 text-xs shadow-none focus-visible:border-transparent focus-visible:ring-0 disabled:bg-transparent"
-          placeholder={requirement.status === 'todo'
+          placeholder={phone ? t(requirement.status === 'todo' ? 'Add instructions to start…' : requirement.status === 'done' ? 'Reply to reopen…' : 'Reply to RD Agent') : requirement.status === 'todo'
             ? t('Add instructions and start; paste or drop attachments…')
             : requirement.status === 'done'
               ? t('Reply to reactivate this completed requirement; paste or drop attachments…')
@@ -2038,8 +2073,14 @@ function RequirementComposer({
                   ? t('Reply to the RD Agent; paste or drop attachments…')
                   : t('Replies are unavailable in the current state')}
         />
-        <div className="mt-1 flex items-center justify-between gap-3 px-1">
-          <div className="flex min-w-0 items-center gap-2">
+        {phone && (
+          <Button type="button" variant="ghost" size="icon" className="col-start-1 row-start-2 rounded-full bg-muted"
+            aria-label={t('Message tools')} aria-expanded={tools} onClick={() => setTools(value => !value)}>
+            {tools ? <X /> : <Plus />}
+          </Button>
+        )}
+        <div className={phone ? 'contents' : 'mt-1 flex items-center justify-between gap-3 px-1'}>
+          <div className={phone ? (tools ? 'phone-options' : 'hidden') : 'flex min-w-0 items-center gap-2'}>
             <input
               ref={attachmentInputRef}
               type="file"
@@ -2054,13 +2095,13 @@ function RequirementComposer({
             <Button
               type="button"
               variant="ghost"
-              size="icon-sm"
+              size={phone ? 'sm' : 'icon-sm'}
               className="rounded-xl text-muted-foreground"
               disabled={!canWrite || busy || draftAttachments.length >= maxAttachmentsPerMessage}
               aria-label={t('Add attachment')}
               onClick={() => attachmentInputRef.current?.click()}
             >
-              <Paperclip />
+              <Paperclip />{phone && t('Add attachment')}
             </Button>
             <AgentTimerDialog
               timers={agentTimers}
@@ -2069,16 +2110,16 @@ function RequirementComposer({
               onCreate={onCreateAgentTimer}
               onCancel={onCancelAgentTimer}
             />
-            <span className="truncate text-[9px] text-muted-foreground">{t('Enter to send · Up to 6 attachments')}</span>
+            {!phone && <span className="truncate text-[9px] text-muted-foreground">{t('Enter to send · Up to 6 attachments')}</span>}
           </div>
-          <Button type="submit" size="icon-sm" className="rounded-xl" disabled={!canWrite || busy || (!message.trim() && draftAttachments.length === 0)} aria-label={t('Send reply')}>
+          <Button type="submit" size="icon-sm" className={phone ? 'col-start-3 row-start-2 rounded-full' : 'rounded-xl'} disabled={offline || !canWrite || busy || (!message.trim() && draftAttachments.length === 0)} aria-label={t('Send reply')}>
             {busy ? <LoaderCircle className="animate-spin" /> : <Send />}
           </Button>
         </div>
       </form>
       {storageUnavailable ? <p className="mt-1.5 px-1 text-[10px] text-amber-700 dark:text-amber-300">{t('Browser storage is unavailable. This draft is kept only until this tab closes or reloads.')}</p> : null}
       {attachmentError ? <p className="mt-1.5 px-1 text-[10px] text-destructive">{attachmentError}</p> : null}
-      {requirement.status === 'todo' ? (
+      {!phone && requirement.status === 'todo' ? (
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Button variant="ghost" size="xs" disabled={busy} onClick={() => void onStart()}>
             <Play data-icon="inline-start" />{t('Start without additional instructions')}
@@ -2179,6 +2220,11 @@ function AgentTracePanel({ requirementId, runs, tracesByRun, loadedRequirementId
 }
 
 function RequirementDetail({
+  phone,
+  connection,
+  error,
+  onReconnect,
+  onSwitch,
   client,
   requirement,
   runs,
@@ -2214,6 +2260,11 @@ function RequirementDetail({
   onLoadTrace,
   apiUrl,
 }: {
+  phone: boolean;
+  connection: ConnectionState;
+  error: string | null;
+  onReconnect: () => void;
+  onSwitch: () => void;
   client: AgentManagerClient;
   requirement: RequirementDto | null;
   runs: AgentRunDto[];
@@ -2258,6 +2309,16 @@ function RequirementDetail({
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const scrollViewportRef = useRef<HTMLDivElement>(null);
   const followsLatestRef = useRef(true);
+  // The sheet portal can mount after its parent's layout effects.
+  const phoneViewportRef = useCallback((scroller: HTMLDivElement | null) => {
+    scrollViewportRef.current = scroller;
+    if (!scroller) return;
+    const unbind = bindPhoneViewport(scroller, () => followsLatestRef.current);
+    return () => {
+      scrollViewportRef.current = null;
+      unbind?.();
+    };
+  }, []);
   const previousTraceEventCountRef = useRef<number | undefined>(undefined);
   const initializedRequirementIdRef = useRef<string | undefined>(undefined);
   const loadedRequirementIdRef = useRef<string | undefined>(undefined);
@@ -2402,6 +2463,18 @@ function RequirementDetail({
   const Title = standalone ? 'h1' : SheetTitle;
   const Description = standalone ? 'p' : SheetDescription;
 
+  const conversationLink = !standalone && detailMode === 'conversation' && (
+    <a
+      href={`?conversation=${encodeURIComponent(requirement.id)}&manager=${encodeURIComponent(apiUrl)}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={buttonVariants({ variant: 'ghost', size: 'icon-sm', className: phone ? 'size-11' : 'absolute top-3 right-12' })}
+      aria-label={t('Open conversation in a new page')}
+      title={t('Open conversation in a new page')}
+    >
+      <ExternalLink />
+    </a>
+  );
   const header = (
         <SheetHeader className={`shrink-0 border-b border-border py-4 pl-5 sm:pl-6 ${standalone ? 'bg-background pr-5 sm:pr-6' : `max-h-[40dvh] overflow-y-auto bg-card ${detailMode === 'conversation' ? 'pr-24' : 'pr-12'}`}`}>
           <div className="mb-2.5 flex items-center gap-2">
@@ -2411,6 +2484,7 @@ function RequirementDetail({
               <span className={`size-2 rounded-full ${stateDot[requirement.session.state]}`} />
               {t(stateLabel[requirement.session.state])}
             </span>
+            {phone && conversationLink}
           </div>
           <Title className="text-xl leading-7 font-semibold tracking-[-0.025em]">{requirement.title}</Title>
           <Description className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
@@ -2445,17 +2519,48 @@ function RequirementDetail({
         </SheetHeader>
   );
 
+  const offline = phone && connection !== 'online';
+  const phoneHeader = phone && (
+    <>
+      <div className="flex shrink-0 items-center gap-1 border-b bg-card px-1 py-1.5">
+        <Button variant="ghost" size="icon" aria-label={t('Back to dashboard')}
+          onClick={() => standalone ? window.location.assign(window.location.pathname) : onOpenChange(false)}>
+          <ArrowLeft />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-base leading-5 font-semibold">{requirement.title}</div>
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className={`size-2 rounded-full ${stateDot[requirement.session.state]}`} />
+            {t(detailMode === 'trace' ? 'Agent trace' : stateLabel[requirement.session.state])}
+            <span className="truncate">· {workspaceName}</span>
+          </div>
+        </div>
+        <Button variant="ghost" size="icon" onClick={onSwitch}
+          aria-label={t(detailMode === 'trace' ? 'Conversation' : 'Agent trace')}>
+          {detailMode === 'trace' ? <MessagesSquare /> : <Activity />}
+        </Button>
+        <Button variant="ghost" className="px-2" onClick={scrollToTop}>{t('Details')}</Button>
+      </div>
+      {(offline || error) && (
+        <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b bg-destructive/5 px-3 text-sm text-destructive">
+          <span className="line-clamp-2 [overflow-wrap:anywhere]">{offline ? t(connection === 'offline' ? 'Agent Manager offline' : 'Reconnecting') : error}</span>
+          <Button variant="ghost" onClick={onReconnect}><RefreshCw />{t(offline ? 'Reconnect' : 'Refresh')}</Button>
+        </div>
+      )}
+    </>
+  );
+
   const content = (
     <>
-        {!standalone ? header : null}
+        {phone ? phoneHeader : !standalone ? header : null}
 
         <ScrollArea
           className={`min-h-0 flex-1 ${standalone ? 'bg-background' : 'bg-muted/15'}`}
-          viewportRef={scrollViewportRef}
+          viewportRef={phone ? phoneViewportRef : scrollViewportRef}
           onViewportScroll={(event) => updateScrollPosition(event.currentTarget)}
           overlay={(
             <>
-              {showScrollToTop ? (
+              {showScrollToTop && !phone ? (
                 <Button
                   type="button"
                   variant="secondary"
@@ -2496,8 +2601,8 @@ function RequirementDetail({
             </>
           )}
         >
-          {standalone ? header : null}
-          <div className="px-5 py-5 sm:px-6">
+          {standalone || phone ? header : null}
+          <div className={phone ? 'min-w-0 px-4 py-3' : 'px-5 py-5 sm:px-6'}>
             {detailMode === 'trace' ? (
               <AgentTracePanel
                 requirementId={requirement.id}
@@ -2598,10 +2703,10 @@ function RequirementDetail({
                 );
               }
               return (
-                <article key={item.id} className={`flex gap-3 ${human ? 'flex-row-reverse' : ''}`}>
-                  <span className={`grid size-8 shrink-0 place-items-center rounded-xl ${human ? 'bg-primary text-primary-foreground' : reviewer ? 'bg-violet-500/12 text-violet-700 dark:text-violet-300' : jev ? 'bg-fuchsia-500/12 text-fuchsia-700 dark:text-fuchsia-300' : relatedRd ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300' : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'}`}>
+                <article key={item.id} data-author={phone ? item.author : undefined} className={`flex gap-3 ${human ? 'flex-row-reverse' : ''}`}>
+                  {!phone && <span className={`grid size-8 shrink-0 place-items-center rounded-xl ${human ? 'bg-primary text-primary-foreground' : reviewer ? 'bg-violet-500/12 text-violet-700 dark:text-violet-300' : jev ? 'bg-fuchsia-500/12 text-fuchsia-700 dark:text-fuchsia-300' : relatedRd ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300' : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'}`}>
                     {human ? <UserRound className="size-3.5" /> : jev ? <Sparkles className="size-3.5" /> : <Bot className="size-3.5" />}
-                  </span>
+                  </span>}
                   <div className={`min-w-0 max-w-[86%] ${human ? 'text-right' : ''}`}>
                     <div className={`flex items-center gap-2 ${human ? 'justify-end' : ''}`}>
                       <span className="text-[10px] font-semibold">
@@ -2620,12 +2725,43 @@ function RequirementDetail({
             })}
             </div>
 
+            {phone && requirement.status === 'waiting_confirmation' && (
+              <div className="mt-4 space-y-2">
+                {requirement.session.lastError && <p className="text-sm wrap-anywhere text-destructive">{requirement.session.lastError}</p>}
+                <AlertDialog>
+                  <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
+                    <Check />{t('Complete')}
+                  </AlertDialogTrigger>
+                  <AlertDialogContent data-phone-form>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
+                      <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
+                      {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+                      <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
+                        {t('Complete')}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </div>
+            )}
+            {phone && requirement.status === 'todo' && (
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button variant="outline" disabled={busy || offline} onClick={() => void onStart().catch(() => undefined)}>
+                  <Play />{t('Start without additional instructions')}
+                </Button>
+                <DeleteRequirementDialog requirement={requirement} busy={busy || offline} onDelete={onDelete} />
+              </div>
+            )}
             {requirement.session.state === 'running' ? (
               <div className="mt-3 flex items-center gap-3 text-xs text-muted-foreground">
                 <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-emerald-500/12 text-emerald-600"><Bot className="size-3.5" /></span>
                 <span className="flex min-w-0 flex-1 items-center gap-2"><LoaderCircle className="size-3.5 shrink-0 animate-spin" />{t('RD Agent is working. Reply to steer it.')}</span>
                 {activeRdRun && messagesReady ? (
-                  <Button type="button" variant="ghost" size="xs" className="shrink-0 text-amber-700 dark:text-amber-300" disabled={busy} onClick={() => void onStop().catch(() => undefined)}>
+                  <Button type="button" variant="ghost" size="xs" className="shrink-0 text-amber-700 dark:text-amber-300" disabled={busy || offline} onClick={() => void onStop().catch(() => undefined)}>
                     <Square data-icon="inline-start" />{t('Stop Run')}
                   </Button>
                 ) : null}
@@ -2639,6 +2775,8 @@ function RequirementDetail({
 
         {detailMode === 'conversation' ? (
           <RequirementComposer
+            phone={phone}
+            offline={offline}
             apiUrl={apiUrl}
             requirement={requirement}
             agentTimers={agentTimers}
@@ -2658,35 +2796,33 @@ function RequirementDetail({
   );
 
   if (standalone) {
-    return <section className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col bg-background text-sm">{content}</section>;
+    return <section data-phone-detail={phone || undefined} className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col bg-background text-sm">{content}</section>;
   }
 
   return (
     <Sheet open onOpenChange={onOpenChange}>
       <SheetContent
-        className="data-[side=right]:w-full! data-[side=right]:max-w-none! gap-0 sm:data-[side=right]:w-[min(820px,calc(100vw-48px))]!"
+        className={phone ? 'data-[side=right]:w-full! data-[side=right]:max-w-none! gap-0' : 'data-[side=right]:w-full! data-[side=right]:max-w-none! gap-0 sm:data-[side=right]:w-[min(820px,calc(100vw-48px))]!'}
         side="right"
-        initialFocus={detailMode === 'conversation' && requirement.status === 'todo' ? messageInputRef : true}
+        data-phone-detail={phone || undefined}
+        showCloseButton={!phone}
+        initialFocus={phone ? false : detailMode === 'conversation' && requirement.status === 'todo' ? messageInputRef : true}
       >
         {content}
-        {detailMode === 'conversation' ? (
-          <a
-            href={`?conversation=${encodeURIComponent(requirement.id)}&manager=${encodeURIComponent(apiUrl)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={buttonVariants({ variant: 'ghost', size: 'icon-sm', className: 'absolute top-3 right-12' })}
-            aria-label={t('Open conversation in a new page')}
-            title={t('Open conversation in a new page')}
-          >
-            <ExternalLink />
-          </a>
-        ) : null}
+        {!phone && conversationLink}
       </SheetContent>
     </Sheet>
   );
 }
 
 function Dashboard() {
+  const phone = usePhoneLayout();
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const phoneSearchInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (searchOpen) phoneSearchInput.current?.focus();
+  }, [searchOpen]);
   const { locale, setLocale, t } = useI18n();
   const { theme, setTheme } = useTheme();
   const [view, setView] = useState<DashboardView>('requirements');
@@ -2724,6 +2860,8 @@ function Dashboard() {
   const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
   const [agentTimers, setAgentTimers] = useState<AgentTimerDto[]>([]);
   const [messageLoading, setMessageLoading] = useState(false);
+  const [messageRetry, setMessageRetry] = useState(0);
+  const [streamRetry, setStreamRetry] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [standaloneId, setStandaloneId] = useState<string | null>(null);
   const [detailMode, setDetailMode] = useState<RequirementDetailMode>('conversation');
@@ -2751,7 +2889,10 @@ function Dashboard() {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [provider, setProvider] = useState<'all' | AgentProvider>('all');
-  const [timeRange, setTimeRange] = useState<TimeRange>('7d');
+  const [desktopRange, setDesktopRange] = useState<TimeRange>('7d');
+  const [phoneRange, setPhoneRange] = useState<TimeRange>('all');
+  const timeRange = phone ? (view === 'requirements' ? 'all' : phoneRange) : desktopRange;
+  const setTimeRange = phone ? setPhoneRange : setDesktopRange;
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [interruptingRequirementIds, setInterruptingRequirementIds] = useState<Set<string>>(() => new Set());
@@ -3219,6 +3360,11 @@ function Dashboard() {
       if (conversationId) {
         setStandaloneId(conversationId);
         openRequirementDetail(conversationId);
+      } else {
+        const state = window.history.state;
+        if (typeof state?.phoneRequirement === 'string') {
+          openRequirementDetail(state.phoneRequirement, state.phoneMode === 'trace' ? 'sessions' : 'requirements');
+        }
       }
       setApiUrlReady(true);
     }, 0);
@@ -3233,6 +3379,30 @@ function Dashboard() {
     window.history.replaceState(null, '', url);
   }, [apiUrl, apiUrlReady, selectedId, standaloneId]);
 
+  // A phone sheet is a navigation step. Keep the underlying list and its scroll position mounted.
+  useEffect(() => {
+    if (!phone || standaloneId || !apiUrlReady) return;
+    const state = window.history.state;
+    if (selectedId && hasSelectedRequirement) {
+      const entry = { ...state, phoneRequirement: selectedId, phoneMode: detailMode };
+      if (!state?.phoneRequirement) window.history.pushState(entry, '');
+      else window.history.replaceState(entry, '');
+    } else if (state?.phoneRequirement && !loading) {
+      window.history.back();
+    }
+  }, [phone, standaloneId, apiUrlReady, selectedId, detailMode, hasSelectedRequirement, loading]);
+
+  useEffect(() => {
+    if (!phone || standaloneId) return;
+    const restore = (event: PopStateEvent) => {
+      const id: unknown = event.state?.phoneRequirement;
+      if (typeof id === 'string') openRequirementDetail(id, event.state.phoneMode === 'trace' ? 'sessions' : 'requirements');
+      else setSelectedId(null);
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [phone, standaloneId, openRequirementDetail]);
+
   useEffect(() => {
     const advanceFilterClock = () => setFilterReferenceTime(Date.now());
     const timer = window.setInterval(advanceFilterClock, filterClockIntervalMilliseconds);
@@ -3245,22 +3415,77 @@ function Dashboard() {
     };
   }, []);
 
+  const syncPhone = useCallback(() => {
+    if (!phone || !apiUrlReady) return;
+    if (!selectedId || !hasSelectedRequirement) {
+      void reload(false);
+      return;
+    }
+    const targets: DashboardRefreshTarget[] = [
+      { scope: 'requirement', requirementId: selectedId, includeRuns: true },
+      { scope: 'pull_requests', requirementId: selectedId },
+      { scope: 'timers', requirementId: selectedId },
+    ];
+    if (detailMode === 'trace') {
+      void loadRequirementAgentTrace(selectedId).catch(() => setError(t('Failed to load Agent trace')));
+    } else if (loadedConversationRequirementId === selectedId) {
+      targets.push({ scope: 'messages', requirementId: selectedId });
+    } else if (!messageLoading) {
+      setMessageRetry(retry => retry + 1);
+    }
+    void refreshTargets(targets);
+  }, [phone, apiUrlReady, selectedId, hasSelectedRequirement, reload, detailMode, loadRequirementAgentTrace,
+    loadedConversationRequirementId, messageLoading, refreshTargets, t]);
+
+  function recoverPhone() {
+    if (connection !== 'online') setStreamRetry(retry => retry + 1);
+    syncPhone();
+  }
+
+  const resume = useEffectEvent(recoverPhone);
+  const catchUp = useEffectEvent(syncPhone);
+  useEffect(() => {
+    if (!phone || !apiUrlReady) return;
+    const visible = () => { if (document.visibilityState === 'visible') resume(); };
+    const offline = () => setConnection('offline');
+    document.addEventListener('visibilitychange', visible);
+    window.addEventListener('online', visible);
+    window.addEventListener('offline', offline);
+    return () => {
+      document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('online', visible);
+      window.removeEventListener('offline', offline);
+    };
+  }, [phone, apiUrlReady]);
+
   useEffect(() => {
     if (!apiUrlReady) return;
     const timer = window.setTimeout(() => void reload(true), 0);
+    return () => window.clearTimeout(timer);
+  }, [apiUrlReady, reload]);
+
+  useEffect(() => {
+    if (!apiUrlReady) return;
+    let interrupted = false;
     const disconnect = client.connectEvents({
-      onOpen: () => setConnection('online'),
-      onError: () => setConnection((current) => current === 'online' ? 'reconnecting' : 'offline'),
+      onOpen: () => {
+        setConnection('online');
+        if (interrupted) catchUp();
+        interrupted = false;
+      },
+      onError: () => {
+        interrupted = true;
+        setConnection((current) => current === 'online' ? 'reconnecting' : 'offline');
+      },
       onEvent: applyManagerEvent,
     });
     return () => {
-      window.clearTimeout(timer);
       if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = null;
       pendingRefreshTargetsRef.current = [];
       disconnect();
     };
-  }, [apiUrlReady, applyManagerEvent, client, reload]);
+  }, [apiUrlReady, applyManagerEvent, client, streamRetry]);
 
   useEffect(() => {
     if (!selectedId || detailMode !== 'conversation' || !hasSelectedRequirement) return;
@@ -3295,7 +3520,7 @@ function Dashboard() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [client, detailMode, enqueueRefreshTargets, hasSelectedRequirement, selectedId, t]);
+  }, [client, detailMode, enqueueRefreshTargets, hasSelectedRequirement, messageRetry, selectedId, t]);
 
   const loadOlderMessages = useCallback(async () => {
     const requirementId = selectedIdRef.current;
@@ -3803,10 +4028,125 @@ function Dashboard() {
             ? 'Turn off desktop notifications'
             : 'Turn on desktop notifications';
 
+  const phoneBoard = phone && !standaloneId;
+  const phoneSearch = phoneBoard && view !== 'usage' && (searchOpen || !!query);
+  const showPhoneProvider = view !== 'pull_requests' && view !== 'sandboxes' && (phoneSearch || provider !== 'all');
+  const showPhoneRange = view !== 'requirements' && view !== 'sandboxes' && (phoneSearch || timeRange !== 'all');
+  const tools = (
+    <>
+      {!standaloneId ? <Button
+        variant={notificationsEnabled && notificationAvailability === 'ready' ? 'secondary' : 'outline'}
+        size="icon"
+        aria-label={t(notificationButtonLabel)}
+        title={t(notificationButtonLabel)}
+        disabled={(notificationAvailability !== 'ready' && notificationAvailability !== 'prompt') || notificationBusy}
+        onClick={() => void toggleNotifications()}
+      >
+        {notificationsEnabled && notificationAvailability === 'ready' ? <BellRing /> : notificationAvailability === 'ready' || notificationAvailability === 'prompt' ? <Bell /> : <BellOff />}
+      </Button> : null}
+      <Button
+        variant="outline"
+        size="icon"
+        aria-label={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
+        title={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
+        onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+      >
+        {theme === 'dark' ? <Sun /> : <Moon />}
+      </Button>
+      <Button variant="outline" size="sm" className="max-[390px]:size-8 max-[390px]:px-0" aria-label={t('Switch language')} onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}>
+        <Languages data-icon="inline-start" /><span className="max-[390px]:hidden">{locale === 'en' ? '中文' : t('English')}</span>
+      </Button>
+      <Button variant="outline" size="icon" aria-label={t('Refresh')} disabled={loading} onClick={() => {
+        if (view === 'usage') setUsageRefresh((n) => n + 1);
+        void reload(true);
+      }}>
+        <RefreshCw className={loading ? 'animate-spin' : ''} />
+      </Button>
+      {!standaloneId ? <ManagerConfigurationDialog
+        client={client}
+        configuration={configuration}
+        disabled={connection !== 'online'}
+        onModelsUpdated={setModelCatalog}
+        notificationAvailability={notificationAvailability}
+        notificationBusy={notificationBusy}
+        notificationsEnabled={notificationsEnabled}
+        onNotificationPreferenceChange={setNotificationPreference}
+        onRequestNotificationPermission={requestNotificationPermission}
+        onSave={saveConfiguration}
+        workspace={workspace}
+      /> : null}
+      <ConnectionDialog apiUrl={apiUrl} onConnect={connect} />
+    </>
+  );
+  const newRequirement = !standaloneId && (
+    <NewRequirementDialog client={client} disabled={connection !== 'online'} modelCatalog={modelCatalog}
+      sandboxes={sandboxes.filter((sandbox) => sandbox.status !== 'terminated')}
+      onCreate={createRequirement} />
+  );
+  const phoneLink = (next: DashboardView, label: TranslationKey, Icon: typeof Activity) => (
+    <Button variant={view === next ? 'secondary' : 'ghost'} className="h-12 min-w-0 flex-col gap-1 px-0 text-xs"
+      aria-current={view === next ? 'page' : undefined}
+      onClick={() => { setView(next); setToolsOpen(false); window.scrollTo(0, 0); }}>
+      <Icon />{t(label)}
+    </Button>
+  );
+
   if (!apiUrlReady) return <main className="grid min-h-dvh place-items-center bg-background text-foreground">{t('Loading…')}</main>;
 
   return (
-    <main className={`${standaloneId ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} bg-background text-foreground`}>
+    <main data-phone-board={phoneBoard || undefined} className={`${standaloneId ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} bg-background text-foreground`}>
+      {phoneBoard ? (
+        <header className="sticky top-0 z-30 bg-card">
+          <div className="flex items-center gap-1 px-3 py-1.5">
+            <Image src="/logo.svg" alt="" width={28} height={28} className="mr-1 size-7" />
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-base leading-5 font-semibold">{t(view === 'usage' ? 'Usage' : viewTitle)}</h1>
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className={`size-1.5 shrink-0 rounded-full ${connection === 'online' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                <span className="truncate">{connection === 'online' ? workspaceName : t(connection === 'offline' ? 'Agent Manager offline' : 'Reconnecting')}</span>
+              </div>
+            </div>
+            {connection !== 'online' && (
+              <Button variant="ghost" className="size-11" aria-label={t('Reconnect')} onClick={recoverPhone}><RefreshCw /></Button>
+            )}
+            {view !== 'usage' && (
+              <Button variant="ghost" className="size-11" aria-label={t('Search')} aria-expanded={phoneSearch}
+                onClick={() => { setSearchOpen(!phoneSearch); setQuery(''); setToolsOpen(false); }}>
+                {phoneSearch ? <X /> : <Search />}
+              </Button>
+            )}
+            {newRequirement}
+          </div>
+          {phoneSearch && (
+            <div className="px-3 pb-2">
+              <Input type="search" ref={phoneSearchInput} aria-label={t(searchLabel)} placeholder={t(searchLabel)} value={query}
+                className="h-11 text-base" onChange={event => setQuery(event.target.value)} />
+            </div>
+          )}
+          <nav className="phone-nav" aria-label={t('Main navigation')}>
+            {toolsOpen && (
+              <div className="mb-1 border-b pb-2">
+                <div className="mb-2 grid grid-cols-4 gap-1">
+                  {phoneLink('relationships', 'Tree', Network)}
+                  {phoneLink('sandboxes', 'Workspaces', FolderGit2)}
+                  {phoneLink('timers', 'Timers', Clock3)}
+                  {phoneLink('usage', 'Usage', ChartNoAxesColumn)}
+                </div>
+                <div className="flex flex-wrap justify-center gap-1 [&_button]:size-11 [&_button]:px-0 [&_button_span]:hidden">{tools}</div>
+              </div>
+            )}
+            <div className="grid grid-cols-4 gap-1">
+              {phoneLink('requirements', 'Board', LayoutDashboard)}
+              {phoneLink('sessions', 'Sessions', Activity)}
+              {phoneLink('pull_requests', 'PRs', GitPullRequest)}
+              <Button variant={toolsOpen ? 'secondary' : 'ghost'} className="h-12 flex-col gap-1 text-xs" aria-expanded={toolsOpen}
+                onClick={() => setToolsOpen(value => !value)}>
+                {toolsOpen ? <X /> : <Ellipsis />}{t('More')}
+              </Button>
+            </div>
+          </nav>
+        </header>
+      ) : !(phone && standaloneId && selectedRequirement) && (
       <header className="sticky top-0 z-30 shrink-0 border-b border-border/80 bg-background/92 backdrop-blur-xl">
         <div className={`flex items-center gap-2 px-3 sm:gap-3 sm:px-4 lg:px-6 ${standaloneId ? 'h-14' : 'flex-wrap py-2 xl:h-14 xl:flex-nowrap xl:py-0'}`}>
           <div className="flex shrink-0 items-center gap-2.5">
@@ -3839,56 +4179,14 @@ function Dashboard() {
               <CircleDot className={`size-3 shrink-0 ${connection === 'online' ? 'text-emerald-500' : connection === 'reconnecting' ? 'text-amber-500' : 'text-rose-500'}`} />
               <span className="truncate font-mono">{workspaceName}</span>
             </div>
-            {!standaloneId ? <Button
-              variant={notificationsEnabled && notificationAvailability === 'ready' ? 'secondary' : 'outline'}
-              size="icon"
-              aria-label={t(notificationButtonLabel)}
-              title={t(notificationButtonLabel)}
-              disabled={(notificationAvailability !== 'ready' && notificationAvailability !== 'prompt') || notificationBusy}
-              onClick={() => void toggleNotifications()}
-            >
-              {notificationsEnabled && notificationAvailability === 'ready' ? <BellRing /> : notificationAvailability === 'ready' || notificationAvailability === 'prompt' ? <Bell /> : <BellOff />}
-            </Button> : null}
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
-              title={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            >
-              {theme === 'dark' ? <Sun /> : <Moon />}
-            </Button>
-            <Button variant="outline" size="sm" className="max-[390px]:size-8 max-[390px]:px-0" aria-label={t('Switch language')} onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}>
-              <Languages data-icon="inline-start" /><span className="max-[390px]:hidden">{locale === 'en' ? '中文' : t('English')}</span>
-            </Button>
-            <Button variant="outline" size="icon" aria-label={t('Refresh')} disabled={loading} onClick={() => {
-              if (view === 'usage') setUsageRefresh((n) => n + 1);
-              void reload(true);
-            }}>
-              <RefreshCw className={loading ? 'animate-spin' : ''} />
-            </Button>
-            {!standaloneId ? <ManagerConfigurationDialog
-              client={client}
-              configuration={configuration}
-              disabled={connection !== 'online'}
-              onModelsUpdated={setModelCatalog}
-              notificationAvailability={notificationAvailability}
-              notificationBusy={notificationBusy}
-              notificationsEnabled={notificationsEnabled}
-              onNotificationPreferenceChange={setNotificationPreference}
-              onRequestNotificationPermission={requestNotificationPermission}
-              onSave={saveConfiguration}
-              workspace={workspace}
-            /> : null}
-            <ConnectionDialog apiUrl={apiUrl} onConnect={connect} />
-            {!standaloneId ? <NewRequirementDialog client={client} disabled={connection !== 'online'} modelCatalog={modelCatalog}
-              sandboxes={sandboxes.filter((sandbox) => sandbox.status !== 'terminated')}
-              onCreate={createRequirement} /> : null}
+            {tools}
+            {newRequirement}
           </div>
         </div>
       </header>
+      )}
 
-      {!standaloneId && view !== 'usage' ? <section className="border-b border-border/70 px-4 py-4 lg:px-6" aria-labelledby="overview-title">
+      {!phone && !standaloneId && view !== 'usage' ? <section className="border-b border-border/70 px-4 py-4 lg:px-6" aria-labelledby="overview-title">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -3961,6 +4259,26 @@ function Dashboard() {
           <UsageDashboard key={apiUrl} client={client} refreshKey={usageRefresh} onOpenRequirement={openRequirementDetail} />
         </Suspense>
       ) : !standaloneId ? <>
+      {phone ? (showPhoneProvider || showPhoneRange) && (
+        <div className="flex gap-2 px-3 pb-2 bg-card">
+          {showPhoneProvider && (
+            <NativeSelect aria-label={t('Agent filter')} value={provider} className="min-w-0 flex-1 [&_select]:h-11 [&_select]:text-base"
+              onChange={event => setProvider(event.target.value as typeof provider)}>
+              <NativeSelectOption value="all">{t('All Agents')}</NativeSelectOption>
+              <NativeSelectOption value="codex">Codex</NativeSelectOption>
+              <NativeSelectOption value="claude-code">Claude Code</NativeSelectOption>
+              <NativeSelectOption value="native-agent">Native Agent</NativeSelectOption>
+            </NativeSelect>
+          )}
+          {showPhoneRange && (
+            <NativeSelect aria-label={view === 'timers' ? t('Timer activity within') : t('Created within')}
+              value={timeRange} className="min-w-0 flex-1 [&_select]:h-11 [&_select]:text-base"
+              onChange={event => setTimeRange(event.target.value as TimeRange)}>
+              {timeRangeOptions.map(option => <NativeSelectOption key={option.value} value={option.value}>{t(option.label)}</NativeSelectOption>)}
+            </NativeSelect>
+          )}
+        </div>
+      ) : (
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-4 py-2.5 lg:px-6">
         <Button variant="secondary" size="xs" className="max-w-full" title={workspace?.root}><FolderGit2 data-icon="inline-start" /><span className="truncate">{workspaceLabel}</span></Button>
         <Button variant={provider === 'all' ? 'ghost' : 'secondary'} size="xs" className={provider === 'all' ? 'text-muted-foreground' : ''} onClick={cycleProvider}>{provider === 'all' ? t('All Agents') : providerLabel(provider)}</Button>
@@ -3980,9 +4298,14 @@ function Dashboard() {
         </div>
         <span className="ml-auto text-[10px] text-muted-foreground">{lastSynced ? t('Last synced {time}', { time: lastSynced.toLocaleTimeString(locale === 'zh-CN' ? 'zh-CN' : 'en-US') }) : apiUrl}</span>
       </div>
+      )}
 
-      <section className="kanban-scroll overflow-x-auto" aria-label={t(boardLabel)}>
-        {view === 'requirements' ? (
+      <section className={phone ? 'phone-board' : 'kanban-scroll overflow-x-auto'} aria-label={t(boardLabel)}>
+        {view === 'requirements' && phone ? (
+          <PhoneRequirements key={apiUrl} client={client} items={filteredRequirements}
+            matches={normalizedQuery ? searchMatchByRequirement : null} loading={loading} searching={searching}
+            onOpen={openRequirementDetail} age={value => formatAge(value, t)} />
+        ) : view === 'requirements' ? (
           <div className="grid min-h-[calc(100vh-176px)] min-w-max grid-cols-4 gap-4 p-4 lg:p-5">
             {requirementColumns.map((column) => {
               const items = filteredRequirements.filter((item) => item.status === column.status);
@@ -4370,6 +4693,11 @@ function Dashboard() {
       ) : null}
 
       <RequirementDetail
+        phone={phone}
+        connection={connection}
+        error={error}
+        onReconnect={recoverPhone}
+        onSwitch={() => { if (selectedId) openRequirementDetail(selectedId, detailMode === 'conversation' ? 'sessions' : 'requirements'); }}
         client={client}
         key={selectedRequirement ? `${selectedRequirement.id}:${detailMode}` : 'closed'}
         requirement={selectedRequirement}
