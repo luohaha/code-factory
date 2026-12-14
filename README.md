@@ -38,7 +38,9 @@ Each requirement has its own persistent agent session. You can [steer the agent]
 
 ### Usage
 
-On a phone, **Board** and **Sessions** each remember their filters and scroll position when you switch tabs. Choose **Needs attention**, **Running**, or **All**, or search across all three groups. Tap a task for a full-screen conversation or a session for its Agent trace. Switching between the two keeps your reading position in each. Use **Details** to jump to the requirement and its PRs.
+On a phone, **Board** initially shows requirements created in the last 7 days. Tap **Search** and change **Created within** to the last 24 hours, 7, 30 or 90 days, or **All time**. The browser remembers your choice for each Manager. **Inbox** always covers all dates.
+
+**Board** and **Sessions** each remember their filters and scroll position when you switch tabs. Choose **Needs attention**, **Running**, or **All**, or search across all three groups. Tap a task for a full-screen conversation or a session for its Agent trace. Switching between the two keeps your reading position in each. Use **Details** to jump to the requirement and its PRs.
 
 Open **Inbox** on your phone to review failed tasks, requests for confirmation, running tasks and conversations with unread messages. **Open first** starts the list and **Next task** moves to another task. A task with both a failure and unread messages appears once in the combined list. The phone starts tracking incoming messages on your first visit. Reading progress is local to the browser and Manager. Opening a trace leaves messages unread.
 
