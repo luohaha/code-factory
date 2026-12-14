@@ -162,6 +162,112 @@ async function phoneFixture(t, { idleCount = 0, timersFail = false } = {}) {
   return { page, button, requests, active, old, messages, data };
 }
 
+async function deliver(page, data, message) {
+  const event = data.managerEvent('message.created', { message, requirement: data.requirement });
+  await page.evaluate(event => {
+    window.testStream.dispatchEvent(new MessageEvent(event.type, { data: JSON.stringify(event) }));
+  }, event);
+}
+
+void test('phone inbox deduplicates live messages, persists unread and opens at the first unread row', async t => {
+  const { page, button, active, messages, data } = await phoneFixture(t);
+  const incoming = Array.from({ length: 16 }, (_, i) => ({
+    ...messages.at(-1), sequence: 25 + i, id: 'msg_live_' + i, body: '需要阅读的消息 ' + i,
+  }));
+  const human = { ...incoming[0], sequence: 41, id: 'msg_human', author: 'human', body: '我发的消息' };
+  messages.push(...incoming, human);
+  for (const msg of [...incoming, incoming[0], human]) await deliver(page, data, msg);
+  await button('处理中心').tap();
+  await button(/1 未读/).waitFor();
+  await page.getByText('16 条未读消息').waitFor();
+  assert.equal(await page.getByRole('article').count(), 2);
+  await button(/1 未读/).tap();
+  assert.equal(await page.getByRole('article').count(), 1);
+  await page.reload();
+  await button('会话').tap();
+  await button(/执行中 1/).tap();
+  await page.getByText('16 条未读消息').waitFor();
+  await page.getByRole('heading', { name: active.title }).tap();
+  await button('对话').waitFor();
+  await button('返回看板').tap();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  await page.getByText('16 条未读消息').waitFor();
+  await button('处理中心').tap();
+  await page.getByRole('heading', { name: active.title }).tap();
+  const dialog = page.getByRole('dialog');
+  const divider = dialog.getByText('以下是未读消息');
+  await divider.waitFor();
+  const bounds = await dialog.locator('[data-slot=scroll-area-viewport]').boundingBox();
+  const first = await dialog.getByText(incoming[0].body, { exact: true }).boundingBox();
+  assert.ok(first.y >= bounds.y && first.y < bounds.y + 100);
+  await page.waitForFunction(() => {
+    const text = document.querySelector('.phone-board')?.textContent;
+    return text.includes('条未读消息') && !text.includes('16 条未读消息');
+  });
+  await button('返回底部').tap();
+  await page.waitForFunction(() => !document.querySelector('.phone-board')?.textContent.includes('条未读消息'));
+  await button('返回看板').tap();
+  await dialog.waitFor({ state: 'hidden' });
+  await button(/0 未读/).waitFor();
+  await deliver(page, data, incoming[0]);
+  assert.equal(await button(/0 未读/).isVisible(), true);
+});
+
+void test('phone inbox checks inactive conversations after returning from a resumed task', async t => {
+  const { page, button, active, old, messages } = await phoneFixture(t);
+  await button(/执行中 1/).tap();
+  await page.getByRole('heading', { name: active.title }).tap();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(messages.at(-1).body).waitFor();
+  old.updatedAt = new Date().toISOString();
+  await page.route('**/api/requirements/req_old/messages*', route => route.fulfill({ json: {
+    items: [{ ...messages[0], requirementId: old.id, createdAt: old.updatedAt, body: '离线时收到的回复' }], hasMore: false,
+  } }));
+  const catchUp = page.waitForRequest(req => new URL(req.url()).searchParams.get('after') === '24');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await catchUp;
+  await button('返回看板').tap();
+  await dialog.waitFor({ state: 'hidden' });
+  await button('处理中心').tap();
+  await page.getByText('1 条未读消息').waitFor();
+  assert.equal(await page.getByRole('article').count(), 1);
+});
+
+void test('phone quick replies append to a draft and preserve attachments across inbox tasks without sending', async t => {
+  const { page, button, old, active, messages, data, requests } = await phoneFixture(t);
+  const extra = { ...messages.at(-1), id: 'msg_inbox', sequence: 25, body: '有新的进展' };
+  messages.push(extra);
+  await deliver(page, data, extra);
+  await button('处理中心').tap();
+  await button('处理第一项').tap();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(old.title, { exact: true }).first().waitFor();
+  const input = dialog.locator('textarea');
+  await input.fill('请保留现有接口');
+  await button('消息工具').tap();
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('fixture'),
+  });
+  await button('继续执行').tap();
+  const combined = '请保留现有接口\n请继续执行剩余任务。';
+  assert.equal(await input.inputValue(), combined);
+  await dialog.getByText('notes.txt').waitFor();
+  await button('下一项').tap();
+  await dialog.getByText(active.title, { exact: true }).first().waitFor();
+  assert.equal(await input.inputValue(), '');
+  await button('消息工具').tap();
+  await button('补充测试').tap();
+  assert.equal(await input.inputValue(), '请为本次改动补充回归测试并运行。');
+  await button('下一项').tap();
+  await dialog.getByText(old.title, { exact: true }).first().waitFor();
+  await dialog.getByText('notes.txt').waitFor();
+  assert.equal(await input.inputValue(), combined);
+  assert.equal(requests.filter(request => request.method === 'POST').length, 0);
+  await page.goBack();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: '处理中心' }).waitFor();
+});
+
 void test('phone views have independent filters and scroll positions and share visible previews', async t => {
   const { page, button, active, requests, messages } = await phoneFixture(t, { idleCount: 12 });
   await button('搜索').tap();
@@ -425,11 +531,19 @@ for (const locale of ['en', 'zh-CN']) {
       const chinese = locale === 'zh-CN';
       const navigation = page.getByRole('navigation', { name: chinese ? '主导航' : 'Main navigation', exact: true });
       const more = navigation.getByRole('button', { name: chinese ? '更多' : 'More', exact: true });
+      const inbox = navigation.getByRole('button', { name: chinese ? '处理中心' : 'Inbox', exact: true });
       if (mobile) {
         await navigation.getByRole('button', { name: chinese ? '需求' : 'Board', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: chinese ? /执行中 1/ : /Running 1/ }).getAttribute('aria-pressed'), 'true');
+        await inbox.tap();
+        await page.getByText(chinese ? '暂无待处理任务' : 'All caught up').waitFor();
+        await page.getByRole('button', { name: chinese ? /1 执行中/ : /1 Running/ }).tap();
+        await page.getByRole('heading', { name: data.requirement.title, exact: true }).waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       } else {
         await page.getByRole('heading', { name: chinese ? '待确认' : 'To confirm', exact: true }).waitFor();
+        assert.equal(await inbox.count(), 0);
+        assert.equal(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('code-factory.phone-inbox'))), false);
       }
       assert.equal(await navigation.evaluate((nav) => nav.scrollWidth <= nav.clientWidth), true);
       if (viewport.width >= 1280) {
