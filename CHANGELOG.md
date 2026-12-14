@@ -6,6 +6,17 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-14
+
+### Changed
+
+- The phone Board defaults to tasks created in the last seven days. Change the date range in Search and the browser remembers it for each Manager. Inbox still covers all dates.
+- Phone quick replies now include only **Add tests** and **Summarize**. Tap the plus button beside the reply field to find them.
+
+### Fixed
+
+- Keep the phone conversation full-screen and the reply field above the keyboard when the browser resizes or pans the view.
+
 ## [0.2.20] - 2026-12-14
 
 ### Added
