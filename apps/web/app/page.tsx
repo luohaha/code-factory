@@ -25,6 +25,7 @@ import {
   ExternalLink,
   GitBranch,
   GitPullRequest,
+  Inbox,
   LayoutDashboard,
   Languages,
   LoaderCircle,
@@ -169,13 +170,34 @@ import { I18nProvider, useI18n } from '@/lib/i18n';
 import { useTheme } from '@/lib/theme';
 import type { TranslationKey } from '@/locales/zh-CN';
 import { PhoneRequirements } from '@/components/phone-requirements';
+import { PhoneQuickReplies } from '@/components/phone-quick-replies';
+import { usePhoneInbox, usePhoneReading } from '@/hooks/use-phone-inbox';
+import { groupInbox, loadPhoneConversation, type PhoneInbox } from '@/lib/phone-inbox';
 import { bindPhoneViewport, usePhoneLayout } from '@/hooks/use-phone-layout';
+import { usePhoneNavigation, type DashboardView, type TimeRange } from '@/hooks/use-phone-navigation';
+import { PhonePreviews } from '@/lib/phone-previews';
 import { RequirementTreeView } from '@/components/requirement-tree-view';
 
 type ConnectionState = 'connecting' | 'online' | 'reconnecting' | 'offline';
-type TimeRange = '1d' | '7d' | '30d' | '90d' | 'all';
+
+// Phone refreshes can still deliver messages while an unrelated resource is unavailable.
+// A null result preserves the last successful data for that resource.
+function refreshBatch(phone: boolean) {
+  return {
+    warning: null as TranslationKey | null,
+    async secondary<T>(request: Promise<T>, warning: TranslationKey = 'Some data could not be refreshed') {
+      try {
+        return await request;
+      } catch (error) {
+        if (!phone) throw error;
+        this.warning ??= warning;
+        return null;
+      }
+    },
+  };
+}
+
 const UsageDashboard = lazy(() => import('@/components/usage-dashboard'));
-type DashboardView = RequirementDetailSourceView | 'usage';
 
 const timeRangeOptions: Array<{ value: TimeRange; label: TranslationKey }> = [
   { value: '1d', label: 'Last 24 hours' },
@@ -2110,6 +2132,10 @@ function RequirementComposer({
               onCreate={onCreateAgentTimer}
               onCancel={onCancelAgentTimer}
             />
+            {phone && tools && (
+              <PhoneQuickReplies apiUrl={apiUrl} id={requirement.id} busy={busy || !canWrite} inputRef={inputRef}
+                mode={requirement.status === 'waiting_confirmation' ? 'extra' : 'all'} />
+            )}
             {!phone && <span className="truncate text-[9px] text-muted-foreground">{t('Enter to send · Up to 6 attachments')}</span>}
           </div>
           <Button type="submit" size="icon-sm" className={phone ? 'col-start-3 row-start-2 rounded-full' : 'rounded-xl'} disabled={offline || !canWrite || busy || (!message.trim() && draftAttachments.length === 0)} aria-label={t('Send reply')}>
@@ -2221,8 +2247,12 @@ function AgentTracePanel({ requirementId, runs, tracesByRun, loadedRequirementId
 
 function RequirementDetail({
   phone,
+  inbox,
+  onNext,
   connection,
   error,
+  syncWarning,
+  syncTime,
   onReconnect,
   onSwitch,
   client,
@@ -2261,8 +2291,12 @@ function RequirementDetail({
   apiUrl,
 }: {
   phone: boolean;
+  inbox: PhoneInbox | null;
+  onNext?: () => void;
   connection: ConnectionState;
   error: string | null;
+  syncWarning: string | null;
+  syncTime: string | null;
   onReconnect: () => void;
   onSwitch: () => void;
   client: AgentManagerClient;
@@ -2309,6 +2343,23 @@ function RequirementDetail({
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const scrollViewportRef = useRef<HTMLDivElement>(null);
   const followsLatestRef = useRef(true);
+  const readingPositions = useRef<Partial<Record<RequirementDetailMode, number>>>({});
+  const switchPhoneMode = () => {
+    const viewport = scrollViewportRef.current;
+    if (viewport && isAwayFromConversationBottom(viewport)) {
+      readingPositions.current[detailMode] = viewport.scrollTop;
+    } else {
+      delete readingPositions.current[detailMode];
+    }
+    onSwitch();
+  };
+  useLayoutEffect(() => {
+    if (!phone) return;
+    const top = readingPositions.current[detailMode];
+    followsLatestRef.current = top === undefined;
+    const viewport = scrollViewportRef.current;
+    if (viewport) viewport.scrollTop = top ?? viewport.scrollHeight;
+  }, [phone, detailMode]);
   // The sheet portal can mount after its parent's layout effects.
   const phoneViewportRef = useCallback((scroller: HTMLDivElement | null) => {
     scrollViewportRef.current = scroller;
@@ -2325,6 +2376,15 @@ function RequirementDetail({
   const previousLatestSequenceRef = useRef(0);
   const prependScrollRef = useRef<{ firstSequence: number; height: number; top: number } | null>(null);
   const requirementId = requirement?.id;
+  const { divider, positionUnread } = usePhoneReading(
+    inbox, requirementId, scrollViewportRef, detailMode === 'conversation' && messagesReady, messages.at(-1)?.sequence,
+  );
+  const goToUnread = useCallback(() => {
+    if (!positionUnread()) return false;
+    const viewport = scrollViewportRef.current;
+    if (viewport) followsLatestRef.current = !isAwayFromConversationBottom(viewport);
+    return true;
+  }, [positionUnread]);
   const activeRdRun = runs.find((run) => run.role === 'rd' && run.status === 'running');
   const newMessageCount = newMessages && newMessages.requirementId === requirementId
     ? newMessages.count
@@ -2424,7 +2484,7 @@ function RequirementDetail({
       return;
     }
     if (
-      loadedRequirementIdRef.current !== requirementId
+      (loadedRequirementIdRef.current !== requirementId && !(phone && messagesReady))
       || messages.some((item) => item.requirementId !== requirementId)
     ) return;
 
@@ -2439,7 +2499,10 @@ function RequirementDetail({
     );
 
     if (isInitialLoad || (addedMessageCount > 0 && followsLatestRef.current)) {
-      const frame = window.requestAnimationFrame(scrollToLatest);
+      const frame = window.requestAnimationFrame(() => {
+        if (isInitialLoad && phone && goToUnread()) return;
+        scrollToLatest();
+      });
       return () => window.cancelAnimationFrame(frame);
     }
     if (addedMessageCount > 0) {
@@ -2453,7 +2516,7 @@ function RequirementDetail({
       });
       return () => window.cancelAnimationFrame(frame);
     }
-  }, [detailMode, messageLoading, messages, requirementId, scrollToLatest]);
+  }, [detailMode, goToUnread, messageLoading, messages, messagesReady, phone, requirementId, scrollToLatest]);
 
   if (!requirement) return null;
 
@@ -2535,15 +2598,19 @@ function RequirementDetail({
             <span className="truncate">· {workspaceName}</span>
           </div>
         </div>
-        <Button variant="ghost" size="icon" onClick={onSwitch}
+        <Button variant="ghost" size="icon" onClick={switchPhoneMode}
           aria-label={t(detailMode === 'trace' ? 'Conversation' : 'Agent trace')}>
           {detailMode === 'trace' ? <MessagesSquare /> : <Activity />}
         </Button>
         <Button variant="ghost" className="px-2" onClick={scrollToTop}>{t('Details')}</Button>
+        {onNext && <Button variant="secondary" className="px-2" onClick={onNext} disabled={busy}>{t('Next task')}</Button>}
       </div>
-      {(offline || error) && (
-        <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b bg-destructive/5 px-3 text-sm text-destructive">
-          <span className="line-clamp-2 [overflow-wrap:anywhere]">{offline ? t(connection === 'offline' ? 'Agent Manager offline' : 'Reconnecting') : error}</span>
+      {(offline || error || syncWarning) && (
+        <div role="alert" className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 text-sm ${offline || error ? 'bg-destructive/5 text-destructive' : 'bg-amber-500/5 text-amber-800 dark:text-amber-300'}`}>
+          <div className="min-w-0">
+            <span className="line-clamp-2 [overflow-wrap:anywhere]">{offline ? t(connection === 'offline' ? 'Agent Manager offline' : 'Reconnecting') : error || syncWarning}</span>
+            {offline && syncTime && <span className="text-xs text-muted-foreground">{syncTime}</span>}
+          </div>
           <Button variant="ghost" onClick={onReconnect}><RefreshCw />{t(offline ? 'Reconnect' : 'Refresh')}</Button>
         </div>
       )}
@@ -2572,7 +2639,7 @@ function RequirementDetail({
                   {t('Back to top')}
                 </Button>
               ) : null}
-              {showScrollToBottom && newMessageCount === 0 ? (
+              {showScrollToBottom && (detailMode === 'trace' || newMessageCount === 0) ? (
                 <Button
                   type="button"
                   variant="secondary"
@@ -2590,7 +2657,7 @@ function RequirementDetail({
                   variant="secondary"
                   size="sm"
                   className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-background shadow-lg hover:bg-muted"
-                  onClick={scrollToLatest}
+                  onClick={() => { if (!phone || !goToUnread()) scrollToLatest(); }}
                 >
                   {newMessageCount === 1
                     ? t('New message')
@@ -2687,11 +2754,17 @@ function RequirementDetail({
               const jev = item.author === 'jev';
               const relatedRd = item.author === 'rd_agent' && item.sourceRequirementId !== null;
               const attachments = item.attachments ?? [];
+              const marker = phone && divider === item.sequence ? (
+                <span className="mb-2 flex items-center gap-2 text-xs font-medium text-sky-700 before:h-px before:flex-1 before:bg-sky-500/35 after:h-px after:flex-1 after:bg-sky-500/35 dark:text-sky-300">
+                  {t('Unread messages')}
+                </span>
+              ) : null;
               if (system) {
                 return (
-                  <article key={item.id} className="flex items-start gap-3 rounded-xl border border-sky-500/15 bg-sky-500/6 px-3.5 py-3 text-sky-950 dark:text-sky-100">
+                  <article key={item.id} data-message-sequence={phone ? item.sequence : undefined} className="flex items-start gap-3 rounded-xl border border-sky-500/15 bg-sky-500/6 px-3.5 py-3 text-sky-950 dark:text-sky-100">
                     <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md bg-sky-500/12 text-sky-600 dark:text-sky-300"><Activity className="size-3.5" /></span>
                     <div className="min-w-0 flex-1">
+                      {marker}
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-[10px] font-semibold">{t('System event')}</span>
                         <span className="shrink-0 text-[9px] text-muted-foreground">{formatTime(item.createdAt, locale)}</span>
@@ -2703,7 +2776,8 @@ function RequirementDetail({
                 );
               }
               return (
-                <article key={item.id} data-author={phone ? item.author : undefined} className={`flex gap-3 ${human ? 'flex-row-reverse' : ''}`}>
+                <article key={item.id} data-message-sequence={phone ? item.sequence : undefined} data-author={phone ? item.author : undefined} className={`flex gap-3 ${human ? 'flex-row-reverse' : ''}`}>
+                  {marker}
                   {!phone && <span className={`grid size-8 shrink-0 place-items-center rounded-xl ${human ? 'bg-primary text-primary-foreground' : reviewer ? 'bg-violet-500/12 text-violet-700 dark:text-violet-300' : jev ? 'bg-fuchsia-500/12 text-fuchsia-700 dark:text-fuchsia-300' : relatedRd ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300' : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'}`}>
                     {human ? <UserRound className="size-3.5" /> : jev ? <Sparkles className="size-3.5" /> : <Bot className="size-3.5" />}
                   </span>}
@@ -2728,24 +2802,27 @@ function RequirementDetail({
             {phone && requirement.status === 'waiting_confirmation' && (
               <div className="mt-4 space-y-2">
                 {requirement.session.lastError && <p className="text-sm wrap-anywhere text-destructive">{requirement.session.lastError}</p>}
-                <AlertDialog>
-                  <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
-                    <Check />{t('Complete')}
-                  </AlertDialogTrigger>
-                  <AlertDialogContent data-phone-form>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
-                      <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
-                      {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-                      <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
-                        {t('Complete')}
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
+                <div className="flex flex-wrap items-center gap-2">
+                  <PhoneQuickReplies mode="inline" apiUrl={apiUrl} id={requirement.id} busy={busy} inputRef={messageInputRef} />
+                  <AlertDialog>
+                    <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
+                      <Check />{t('Complete')}
+                    </AlertDialogTrigger>
+                    <AlertDialogContent data-phone-form>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
+                        <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
+                        {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+                        <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
+                          {t('Complete')}
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </div>
               </div>
             )}
             {phone && requirement.status === 'todo' && (
@@ -2825,7 +2902,8 @@ function Dashboard() {
   }, [searchOpen]);
   const { locale, setLocale, t } = useI18n();
   const { theme, setTheme } = useTheme();
-  const [view, setView] = useState<DashboardView>('requirements');
+  const [selectedView, setView] = useState<DashboardView>('requirements');
+  const view = !phone && selectedView === 'inbox' ? 'requirements' : selectedView;
   const [usageRefresh, setUsageRefresh] = useState(0);
   const [apiUrl, setApiUrl] = useState(DEFAULT_AGENT_MANAGER_URL);
   const [apiUrlReady, setApiUrlReady] = useState(false);
@@ -2883,25 +2961,29 @@ function Dashboard() {
     setReviewRequestsState((current) => update(current)
       .filter((review) => !unregisteredPullRequestIdsRef.current.has(review.pullRequestId)));
   }, []);
-  const [query, setQuery] = useState('');
+  const navigation = usePhoneNavigation(apiUrl, view);
+  const [desktopQuery, setQuery] = useState('');
+  const query = phone ? navigation.filters.query : desktopQuery;
   const [searchResponse, setSearchResponse] = useState<{ query: string; items: SearchResultDto[] }>({ query: '', items: [] });
   const [searchRevision, setSearchRevision] = useState(0);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [provider, setProvider] = useState<'all' | AgentProvider>('all');
+  const [desktopProvider, setProvider] = useState<'all' | AgentProvider>('all');
+  const provider = phone ? navigation.filters.provider : desktopProvider;
   const [desktopRange, setDesktopRange] = useState<TimeRange>('7d');
-  const [phoneRange, setPhoneRange] = useState<TimeRange>('all');
-  const timeRange = phone ? (view === 'requirements' ? 'all' : phoneRange) : desktopRange;
-  const setTimeRange = phone ? setPhoneRange : setDesktopRange;
+  const timeRange = phone ? navigation.filters.range : desktopRange;
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [interruptingRequirementIds, setInterruptingRequirementIds] = useState<Set<string>>(() => new Set());
   const [busyPullRequestId, setBusyPullRequestId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastSynced, setLastSynced] = useState<Date | null>(null);
+  const [syncWarning, setSyncWarning] = useState<TranslationKey | null>(null);
   const [filterReferenceTime, setFilterReferenceTime] = useState(0);
 
   const client = useMemo(() => new AgentManagerClient(apiUrl), [apiUrl]);
+  const previews = useMemo(() => new PhonePreviews(client), [client]);
+  const { inbox, unread } = usePhoneInbox(phone && apiUrlReady, client);
   const selectedRequirement = requirements.find((item) => item.id === selectedId) ?? null;
   const hasSelectedRequirement = selectedRequirement !== null;
 
@@ -2956,7 +3038,9 @@ function Dashboard() {
 
   useEffect(() => {
     conversationRef.current = conversation;
-  }, [conversation]);
+    const last = conversation.items.at(-1);
+    if (phone && last && last.requirementId === conversation.requirementId) previews.record(last);
+  }, [conversation, phone, previews]);
 
   useEffect(() => {
     detailModeRef.current = detailMode;
@@ -2989,23 +3073,25 @@ function Dashboard() {
 
   const reload = useCallback(async (showLoading = false) => {
     const eventRevision = eventRevisionRef.current;
+    const batch = refreshBatch(phone);
     if (showLoading) setLoading(true);
     try {
       const [nextWorkspace, nextConfiguration, nextModelCatalog, nextRequirements, nextRuns, nextPullRequests, nextReviewRequests, nextAgentTimers, nextSandboxes] = await Promise.all([
         client.getWorkspace(),
-        client.getConfiguration(),
-        client.listAgentModels(),
+        batch.secondary(client.getConfiguration()),
+        batch.secondary(client.listAgentModels()),
         client.listRequirements(),
-        client.listRuns(),
-        client.listPullRequests(),
-        client.listReviewRequests(),
-        client.listAgentTimers(),
-        client.listSandboxes(),
+        batch.secondary(client.listRuns()),
+        batch.secondary(client.listPullRequests()),
+        batch.secondary(client.listReviewRequests()),
+        batch.secondary(client.listAgentTimers(), 'Failed to load scheduled wake-ups'),
+        batch.secondary(client.listSandboxes()),
       ]);
       setWorkspace(nextWorkspace);
-      setConfiguration(nextConfiguration);
-      setModelCatalog(nextModelCatalog);
-      setSandboxes(nextSandboxes);
+      if (inbox) void inbox.reconcile(client, nextRequirements, message => previews.record(message));
+      if (nextConfiguration) setConfiguration(nextConfiguration);
+      if (nextModelCatalog) setModelCatalog(nextModelCatalog);
+      if (nextSandboxes) setSandboxes(nextSandboxes);
       const receivedEventsDuringRequest = eventRevisionRef.current !== eventRevision;
       const removedRequirementIds = removedRequirementIdsRef.current;
       setRequirements((current) => {
@@ -3016,7 +3102,7 @@ function Dashboard() {
           ? mergeVersionedSnapshot(snapshot, current, upsertRequirement)
           : snapshot;
       });
-      setRuns((current) => {
+      if (nextRuns) setRuns((current) => {
         const snapshot = nextRuns.filter(
           (run) => !removedRequirementIdsRef.current.has(run.requirementId),
         );
@@ -3025,7 +3111,7 @@ function Dashboard() {
             .filter((run) => !removedRequirementIds.has(run.requirementId))
           : snapshot;
       });
-      setPullRequests((current) => {
+      if (nextPullRequests) setPullRequests((current) => {
         const snapshot = nextPullRequests.filter(
           (pullRequest) => !removedRequirementIdsRef.current.has(pullRequest.requirementId),
         );
@@ -3034,10 +3120,10 @@ function Dashboard() {
             .filter((pullRequest) => !removedRequirementIds.has(pullRequest.requirementId))
           : snapshot;
       });
-      setReviewRequests((current) => receivedEventsDuringRequest
+      if (nextReviewRequests) setReviewRequests((current) => receivedEventsDuringRequest
         ? mergeVersionedSnapshot(nextReviewRequests, current, upsertReviewRequest)
         : nextReviewRequests);
-      setAgentTimers((current) => {
+      if (nextAgentTimers) setAgentTimers((current) => {
         const snapshot = nextAgentTimers.filter(
           (agentTimer) => !removedRequirementIdsRef.current.has(agentTimer.requirementId),
         );
@@ -3046,22 +3132,24 @@ function Dashboard() {
             .filter((agentTimer) => !removedRequirementIds.has(agentTimer.requirementId))
           : snapshot;
       });
-      setConnection('online');
+      if (phone) setSyncWarning(batch.warning);
+      else setConnection('online');
       setError(null);
       markSynced();
     } catch (caught) {
-      setConnection('offline');
+      if (!phone || (caught instanceof AgentManagerApiError && !caught.status)) setConnection('offline');
       setError(caught instanceof Error ? caught.message : t('Unable to connect to Agent Manager'));
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, [client, markSynced, setPullRequests, setReviewRequests, t]);
+  }, [client, inbox, markSynced, phone, previews, setPullRequests, setReviewRequests, t]);
 
-  const refreshTargets = useCallback(async (targets: readonly DashboardRefreshTarget[]) => {
+  const refreshTargets = useCallback(async (targets: readonly DashboardRefreshTarget[], recovering = false) => {
     if (targets.some((target) => target.scope === 'workspace')) {
       await reload(false);
       return;
     }
+    const batch = refreshBatch(phone);
     try {
       await Promise.all(targets.map(async (target) => {
         const refreshRevision = eventRevisionRef.current;
@@ -3079,7 +3167,7 @@ function Dashboard() {
             try {
               const [requirement, requirementRuns] = await Promise.all([
                 client.getRequirement(target.requirementId),
-                target.includeRuns ? client.listRuns(target.requirementId) : Promise.resolve(null),
+                target.includeRuns ? batch.secondary(client.listRuns(target.requirementId)) : Promise.resolve(null),
               ]);
               setRequirements((current) => applyRequirementScopedUpdate(
                 current,
@@ -3123,6 +3211,7 @@ function Dashboard() {
               while (hasMore && selectedIdRef.current === target.requirementId) {
                 const page = await client.listMessagePage(target.requirementId, { after });
                 if (selectedIdRef.current !== target.requirementId || page.items.length === 0) break;
+                inbox?.receive(target.requirementId, page.items, true);
                 setConversation((current) => applyRequirementScopedUpdate(
                   current,
                   target.requirementId,
@@ -3139,7 +3228,8 @@ function Dashboard() {
             }
             return;
           case 'pull_requests': {
-            const items = await client.listPullRequests(target.requirementId);
+            const items = await batch.secondary(client.listPullRequests(target.requirementId));
+            if (!items) return;
             setPullRequests((current) => applyRequirementScopedUpdate(
               current,
               target.requirementId,
@@ -3155,7 +3245,8 @@ function Dashboard() {
             return;
           }
           case 'review_requests': {
-            const items = await client.listReviewRequests(target.pullRequestId);
+            const items = await batch.secondary(client.listReviewRequests(target.pullRequestId));
+            if (!items) return;
             if (target.pullRequestId) {
               setReviewRequests((current) => {
                 const update = (acceptedCurrent: ReviewRequestDto[]) => {
@@ -3192,7 +3283,8 @@ function Dashboard() {
             return;
           }
           case 'timers': {
-            const items = await client.listAgentTimers(target.requirementId);
+            const items = await batch.secondary(client.listAgentTimers(target.requirementId), 'Failed to load scheduled wake-ups');
+            if (!items) return;
             setAgentTimers((current) => applyRequirementScopedUpdate(
               current,
               target.requirementId,
@@ -3214,14 +3306,15 @@ function Dashboard() {
             setModelCatalog(await client.listAgentModels());
         }
       }));
-      setConnection('online');
+      if (!phone) setConnection('online');
+      else if (recovering || batch.warning) setSyncWarning(batch.warning);
       setError(null);
       markSynced();
     } catch (caught) {
-      setConnection('offline');
+      if (!phone || (caught instanceof AgentManagerApiError && !caught.status)) setConnection('offline');
       setError(caught instanceof Error ? caught.message : t('Unable to connect to Agent Manager'));
     }
-  }, [client, markSynced, reload, removeRequirementState, setPullRequests, setReviewRequests, t]);
+  }, [client, inbox, markSynced, phone, reload, removeRequirementState, setPullRequests, setReviewRequests, t]);
 
   const enqueueRefreshTargets = useCallback((targets: readonly DashboardRefreshTarget[]) => {
     if (targets.length === 0) return;
@@ -3313,14 +3406,16 @@ function Dashboard() {
     if (!removesRequirement
       && payload.message
       && payload.message.requirementId === event.requirementId
-      && event.requirementId === selectedIdRef.current
-      && detailModeRef.current === 'conversation'
       && !removedRequirementIdsRef.current.has(event.requirementId)) {
-      setConversation((current) => mergeSelectedConversationMessage(
-        current,
-        selectedIdRef.current,
-        payload.message!,
-      ));
+      if (phone) previews.record(payload.message);
+      inbox?.receive(event.requirementId, [payload.message], true);
+      if (event.requirementId === selectedIdRef.current && detailModeRef.current === 'conversation') {
+        setConversation((current) => mergeSelectedConversationMessage(
+          current,
+          selectedIdRef.current,
+          payload.message!,
+        ));
+      }
     }
     if (payload.configuration) setConfiguration(payload.configuration);
     if (payload.modelCatalog) setModelCatalog(payload.modelCatalog);
@@ -3340,7 +3435,7 @@ function Dashboard() {
     setConnection('online');
     setError(null);
     markSynced();
-  }, [enqueueRefreshTargets, markSynced, notifyForEvent, removeRequirementState, setPullRequests, setReviewRequests]);
+  }, [enqueueRefreshTargets, inbox, markSynced, notifyForEvent, phone, previews, removeRequirementState, setPullRequests, setReviewRequests]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -3415,12 +3510,22 @@ function Dashboard() {
     };
   }, []);
 
+  // Prioritize the open conversation on resume. Catch up the other tasks once
+  // the user returns to the dashboard, even if the stream missed their events.
+  const refreshInboxOnReturn = useRef(false);
+  useEffect(() => {
+    if (!inbox || selectedId || !refreshInboxOnReturn.current) return;
+    refreshInboxOnReturn.current = false;
+    void reload(false);
+  }, [inbox, reload, selectedId]);
+
   const syncPhone = useCallback(() => {
     if (!phone || !apiUrlReady) return;
     if (!selectedId || !hasSelectedRequirement) {
       void reload(false);
       return;
     }
+    refreshInboxOnReturn.current = true;
     const targets: DashboardRefreshTarget[] = [
       { scope: 'requirement', requirementId: selectedId, includeRuns: true },
       { scope: 'pull_requests', requirementId: selectedId },
@@ -3433,7 +3538,7 @@ function Dashboard() {
     } else if (!messageLoading) {
       setMessageRetry(retry => retry + 1);
     }
-    void refreshTargets(targets);
+    void refreshTargets(targets, true);
   }, [phone, apiUrlReady, selectedId, hasSelectedRequirement, reload, detailMode, loadRequirementAgentTrace,
     loadedConversationRequirementId, messageLoading, refreshTargets, t]);
 
@@ -3487,12 +3592,19 @@ function Dashboard() {
     };
   }, [apiUrlReady, applyManagerEvent, client, streamRetry]);
 
+  const hasPhoneHistory = useEffectEvent((id: string) => phone && loadedConversationRequirementId === id);
   useEffect(() => {
     if (!selectedId || detailMode !== 'conversation' || !hasSelectedRequirement) return;
+    // Keep earlier pages and the confirmed cursor when returning from a phone trace.
+    if (hasPhoneHistory(selectedId)) {
+      enqueueRefreshTargets([{ scope: 'messages', requirementId: selectedId }]);
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setMessageLoading(true);
-      client.listMessagePage(selectedId)
+      const request = inbox ? loadPhoneConversation(client, selectedId, inbox, () => cancelled) : client.listMessagePage(selectedId);
+      request
         .then((page) => {
           if (!cancelled && selectedIdRef.current === selectedId
             && detailModeRef.current === 'conversation'
@@ -3520,7 +3632,7 @@ function Dashboard() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [client, detailMode, enqueueRefreshTargets, hasSelectedRequirement, messageRetry, selectedId, t]);
+  }, [client, detailMode, enqueueRefreshTargets, hasSelectedRequirement, inbox, messageRetry, selectedId, t]);
 
   const loadOlderMessages = useCallback(async () => {
     const requirementId = selectedIdRef.current;
@@ -3981,6 +4093,19 @@ function Dashboard() {
   }
 
   function connect(url: string) {
+    if (phone && url === apiUrl) {
+      recoverPhone();
+      return;
+    }
+    if (phone) {
+      navigation.reset();
+      setLastSynced(null);
+      setSyncWarning(null);
+      setConversation({ requirementId: null, items: [] });
+      setLoadedConversationRequirementId(null);
+      setLoadedTraceRequirementIds(new Set());
+      setAgentTraces({});
+    }
     window.localStorage.setItem('code-factory.agent-manager-url', url);
     setApiUrl(url);
     setApiUrlReady(true);
@@ -4003,7 +4128,7 @@ function Dashboard() {
     : selectedWorkspace?.status === 'unreachable' ? 'Unreachable' : 'Unknown';
   const workspaceLabel = workspace?.root ?? t('Workspace not connected');
   const workspaceName = workspace?.root.split(/[\\/]/).filter(Boolean).at(-1) ?? workspaceLabel;
-  const viewTitle: TranslationKey = view === 'requirements'
+  const viewTitle: TranslationKey = view === 'inbox' ? 'Inbox' : view === 'requirements'
     ? (locale === 'en' ? 'Requirements' : 'Requirement workflow')
     : view === 'relationships' ? 'Requirement tree'
     : view === 'pull_requests' ? 'Pull Requests' : view === 'sessions' ? 'RD Agent Sessions' : view === 'sandboxes' ? 'Workspaces' : 'Scheduled wake-ups';
@@ -4012,7 +4137,7 @@ function Dashboard() {
     : view === 'timers'
     ? 'Search timers or Requirements'
     : 'Search requirements, IDs, conversations, or PR URLs';
-  const boardLabel: TranslationKey = view === 'requirements'
+  const boardLabel: TranslationKey = view === 'inbox' ? 'Inbox' : view === 'requirements'
     ? 'Requirement board'
     : view === 'relationships' ? 'Requirement relationship tree'
     : view === 'pull_requests' ? 'Pull Request board' : view === 'sessions' ? 'Agent Session board' : view === 'sandboxes' ? 'Workspace board' : 'Timer board';
@@ -4029,9 +4154,19 @@ function Dashboard() {
             : 'Turn on desktop notifications';
 
   const phoneBoard = phone && !standaloneId;
+  const inboxGroups = useMemo(() => phoneBoard ? groupInbox(requirements, unread) : null, [phoneBoard, requirements, unread]);
+  const activeInbox = view === 'inbox' && inboxGroups
+    ? normalizedQuery || provider !== 'all' ? groupInbox(filteredRequirements, unread) : inboxGroups
+    : null;
+  const queue = activeInbox?.[navigation.filters.inbox] ?? [];
+  const currentIndex = queue.findIndex(item => item.id === selectedId);
+  const nextItem = queue[currentIndex + 1] ?? queue[0];
+  const syncTime = phone && lastSynced ? t('Last synced {time}', {
+    time: lastSynced.toLocaleTimeString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+  }) : null;
   const phoneSearch = phoneBoard && view !== 'usage' && (searchOpen || !!query);
   const showPhoneProvider = view !== 'pull_requests' && view !== 'sandboxes' && (phoneSearch || provider !== 'all');
-  const showPhoneRange = view !== 'requirements' && view !== 'sandboxes' && (phoneSearch || timeRange !== 'all');
+  const showPhoneRange = view !== 'requirements' && view !== 'inbox' && view !== 'sandboxes' && (phoneSearch || timeRange !== 'all');
   const tools = (
     <>
       {!standaloneId ? <Button
@@ -4086,8 +4221,15 @@ function Dashboard() {
   const phoneLink = (next: DashboardView, label: TranslationKey, Icon: typeof Activity) => (
     <Button variant={view === next ? 'secondary' : 'ghost'} className="h-12 min-w-0 flex-col gap-1 px-0 text-xs"
       aria-current={view === next ? 'page' : undefined}
-      onClick={() => { setView(next); setToolsOpen(false); window.scrollTo(0, 0); }}>
-      <Icon />{t(label)}
+      onClick={() => { navigation.leaveFor(next); setView(next); setToolsOpen(false); setSearchOpen(false); }}>
+      <span className="relative">
+        <Icon />
+        {next === 'inbox' && !!inboxGroups?.pending.length && (
+          <span aria-hidden="true" className="absolute -top-1.5 left-3 min-w-4 rounded-full bg-sky-700 px-1 text-[10px] leading-4 font-semibold text-white">
+            {inboxGroups.pending.length > 99 ? '99+' : inboxGroups.pending.length}
+          </span>
+        )}
+      </span>{t(label)}
     </Button>
   );
 
@@ -4101,9 +4243,12 @@ function Dashboard() {
             <Image src="/logo.svg" alt="" width={28} height={28} className="mr-1 size-7" />
             <div className="min-w-0 flex-1">
               <h1 className="truncate text-base leading-5 font-semibold">{t(view === 'usage' ? 'Usage' : viewTitle)}</h1>
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span className={`size-1.5 shrink-0 rounded-full ${connection === 'online' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                <span className="truncate">{connection === 'online' ? workspaceName : t(connection === 'offline' ? 'Agent Manager offline' : 'Reconnecting')}</span>
+              <div className={`flex items-center gap-x-1.5 text-xs text-muted-foreground ${connection !== 'online' ? 'flex-wrap' : ''}`}>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className={`size-1.5 shrink-0 rounded-full ${connection === 'online' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                  <span className="truncate">{connection === 'online' ? workspaceName : t(connection === 'offline' ? 'Agent Manager offline' : 'Reconnecting')}</span>
+                </span>
+                {syncTime && <span className="shrink-0">{syncTime}</span>}
               </div>
             </div>
             {connection !== 'online' && (
@@ -4111,7 +4256,7 @@ function Dashboard() {
             )}
             {view !== 'usage' && (
               <Button variant="ghost" className="size-11" aria-label={t('Search')} aria-expanded={phoneSearch}
-                onClick={() => { setSearchOpen(!phoneSearch); setQuery(''); setToolsOpen(false); }}>
+                onClick={() => { setSearchOpen(!phoneSearch); navigation.update({ query: '' }); setToolsOpen(false); }}>
                 {phoneSearch ? <X /> : <Search />}
               </Button>
             )}
@@ -4120,7 +4265,7 @@ function Dashboard() {
           {phoneSearch && (
             <div className="px-3 pb-2">
               <Input type="search" ref={phoneSearchInput} aria-label={t(searchLabel)} placeholder={t(searchLabel)} value={query}
-                className="h-11 text-base" onChange={event => setQuery(event.target.value)} />
+                className="h-11 text-base" onChange={event => navigation.update({ query: event.target.value })} />
             </div>
           )}
           <nav className="phone-nav" aria-label={t('Main navigation')}>
@@ -4135,8 +4280,9 @@ function Dashboard() {
                 <div className="flex flex-wrap justify-center gap-1 [&_button]:size-11 [&_button]:px-0 [&_button_span]:hidden">{tools}</div>
               </div>
             )}
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-5 gap-1">
               {phoneLink('requirements', 'Board', LayoutDashboard)}
+              {phoneLink('inbox', 'Inbox', Inbox)}
               {phoneLink('sessions', 'Sessions', Activity)}
               {phoneLink('pull_requests', 'PRs', GitPullRequest)}
               <Button variant={toolsOpen ? 'secondary' : 'ghost'} className="h-12 flex-col gap-1 text-xs" aria-expanded={toolsOpen}
@@ -4234,6 +4380,12 @@ function Dashboard() {
         </div>
       </section> : null}
 
+      {phoneBoard && syncWarning && !error && connection === 'online' && (
+        <div role="alert" className="flex items-center justify-between gap-2 border-b bg-amber-500/5 px-3 text-sm text-amber-800 dark:text-amber-300">
+          {t(syncWarning)}
+          <Button variant="ghost" className="h-11" onClick={recoverPhone}><RefreshCw />{t('Refresh')}</Button>
+        </div>
+      )}
       {error ? (
         <div className="px-4 pt-4 lg:px-6">
           <Alert variant="destructive">
@@ -4263,7 +4415,7 @@ function Dashboard() {
         <div className="flex gap-2 px-3 pb-2 bg-card">
           {showPhoneProvider && (
             <NativeSelect aria-label={t('Agent filter')} value={provider} className="min-w-0 flex-1 [&_select]:h-11 [&_select]:text-base"
-              onChange={event => setProvider(event.target.value as typeof provider)}>
+              onChange={event => navigation.update({ provider: event.target.value as typeof provider })}>
               <NativeSelectOption value="all">{t('All Agents')}</NativeSelectOption>
               <NativeSelectOption value="codex">Codex</NativeSelectOption>
               <NativeSelectOption value="claude-code">Claude Code</NativeSelectOption>
@@ -4273,7 +4425,7 @@ function Dashboard() {
           {showPhoneRange && (
             <NativeSelect aria-label={view === 'timers' ? t('Timer activity within') : t('Created within')}
               value={timeRange} className="min-w-0 flex-1 [&_select]:h-11 [&_select]:text-base"
-              onChange={event => setTimeRange(event.target.value as TimeRange)}>
+              onChange={event => navigation.update({ range: event.target.value as TimeRange })}>
               {timeRangeOptions.map(option => <NativeSelectOption key={option.value} value={option.value}>{t(option.label)}</NativeSelectOption>)}
             </NativeSelect>
           )}
@@ -4287,7 +4439,7 @@ function Dashboard() {
           <NativeSelect
             size="sm"
             value={timeRange}
-            onChange={(event) => setTimeRange(event.target.value as TimeRange)}
+            onChange={(event) => setDesktopRange(event.target.value as TimeRange)}
             aria-label={view === 'timers' ? t('Timer activity within') : t('Created within')}
             className="[&_select]:text-[10px]"
           >
@@ -4301,10 +4453,21 @@ function Dashboard() {
       )}
 
       <section className={phone ? 'phone-board' : 'kanban-scroll overflow-x-auto'} aria-label={t(boardLabel)}>
-        {view === 'requirements' && phone ? (
-          <PhoneRequirements key={apiUrl} client={client} items={filteredRequirements}
+        {phone && (view === 'requirements' || view === 'sessions' || view === 'inbox') ? (
+          <PhoneRequirements key={apiUrl} previews={previews} items={view === 'sessions' ? filteredSessions : filteredRequirements}
+            unread={unread}
+            inbox={activeInbox ? {
+              groups: activeInbox, filter: navigation.filters.inbox, select: inbox => navigation.update({ inbox }),
+            } : undefined}
+            selection={navigation.filters.selection} onSelect={selection => navigation.update({ selection })}
             matches={normalizedQuery ? searchMatchByRequirement : null} loading={loading} searching={searching}
-            onOpen={openRequirementDetail} age={value => formatAge(value, t)} />
+            onOpen={id => openRequirementDetail(id, view === 'sessions' ? 'sessions' : 'requirements')} age={value => formatAge(value, t)}
+            sessions={view === 'sessions' ? {
+              configuration: agentConfigurationLabel,
+              identifiers: item => `REQ-${shortId(item.id)} · ses-${shortId(item.session.id)}`,
+              busyId, offline: connection !== 'online',
+              onRetry: id => void runAction(id, () => client.retryRequirement(id), applyRequirementAction).catch(() => undefined),
+            } : undefined} />
         ) : view === 'requirements' ? (
           <div className="grid min-h-[calc(100vh-176px)] min-w-max grid-cols-4 gap-4 p-4 lg:p-5">
             {requirementColumns.map((column) => {
@@ -4694,12 +4857,23 @@ function Dashboard() {
 
       <RequirementDetail
         phone={phone}
+        inbox={inbox}
+        onNext={nextItem && nextItem.id !== selectedId ? () => openRequirementDetail(nextItem.id) : undefined}
         connection={connection}
         error={error}
+        syncWarning={syncWarning && t(syncWarning)}
+        syncTime={syncTime}
         onReconnect={recoverPhone}
-        onSwitch={() => { if (selectedId) openRequirementDetail(selectedId, detailMode === 'conversation' ? 'sessions' : 'requirements'); }}
+        onSwitch={() => {
+          if (!selectedId) return;
+          if (detailMode === 'trace' && loadedConversationRequirementId === selectedId) {
+            setDetailMode('conversation');
+          } else {
+            openRequirementDetail(selectedId, detailMode === 'conversation' ? 'sessions' : 'requirements');
+          }
+        }}
         client={client}
-        key={selectedRequirement ? `${selectedRequirement.id}:${detailMode}` : 'closed'}
+        key={selectedRequirement ? `${selectedRequirement.id}:${phone ? 'phone' : detailMode}` : 'closed'}
         requirement={selectedRequirement}
         runs={selectedRuns}
         tracesByRun={agentTraces}
@@ -4791,7 +4965,7 @@ function Dashboard() {
         onLoadTrace={loadRequirementAgentTrace}
       />
 
-      {!standaloneId && view !== 'usage' ? <div className="fixed right-4 bottom-4 hidden items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] text-muted-foreground shadow-lg backdrop-blur sm:flex">
+      {!phone && !standaloneId && view !== 'usage' ? <div className="fixed right-4 bottom-4 hidden items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] text-muted-foreground shadow-lg backdrop-blur sm:flex">
         <Terminal className="size-3.5" />
         <span>{connection === 'online' ? t('Agent Manager online') : connection === 'reconnecting' ? t('Reconnecting') : t('Agent Manager offline')}</span>
         <span className={`size-1.5 rounded-full ${connection === 'online' ? 'bg-emerald-500' : connection === 'reconnecting' ? 'bg-amber-500' : 'bg-rose-500'}`} />

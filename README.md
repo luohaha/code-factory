@@ -38,7 +38,13 @@ Each requirement has its own persistent agent session. You can [steer the agent]
 
 ### Usage
 
-On a phone, **Board** groups tasks into **Needs attention**, **Running**, and **All**. Search covers all three groups. Tap a task for a full-screen conversation, use **Details** to jump to the requirement and its PRs, or tap the activity icon for the Agent trace. Return inserts a line break. Tap the send button to submit. After a connection interruption, check the conversation before resending a saved draft.
+On a phone, **Board** and **Sessions** each remember their filters and scroll position when you switch tabs. Choose **Needs attention**, **Running**, or **All**, or search across all three groups. Tap a task for a full-screen conversation or a session for its Agent trace. Switching between the two keeps your reading position in each. Use **Details** to jump to the requirement and its PRs.
+
+Open **Inbox** on your phone to review failed tasks, requests for confirmation, running tasks and conversations with unread messages. **Open first** starts the list and **Next task** moves to another task. A task with both a failure and unread messages appears once in the combined list. The phone starts tracking incoming messages on your first visit. Reading progress is local to the browser and Manager. Opening a trace leaves messages unread.
+
+For a task awaiting confirmation, tap **Continue** or **Recheck** to add a suggestion to your draft. The plus button offers more quick replies. You can edit the text before sending. **Complete** is a separate action with a confirmation step.
+
+Return inserts a line break. Tap the send button to submit. If you lose the connection, you can still read loaded messages and edit your draft. Check the conversation before resending. A warning about an individual resource, such as timers, lets you refresh while keeping replies available.
 
 Open **Usage** to check Codex and Claude Code subscription limits and reset times. Compare the last 7 or 30 days of recorded tokens by requirement, model, or role. The page counts retained runs from this Manager and shows how many reported usage. Recording starts with the upgrade.
 

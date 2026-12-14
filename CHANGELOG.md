@@ -10,8 +10,9 @@ breaking changes while the major version is `0`.
 
 ### Added
 
-- Use the single-column phone board to find tasks that need attention, see what's running, or search across all tasks.
-- Open a full-screen conversation on your phone and switch between messages, Requirement details, and the Agent trace. When you reconnect, the dashboard catches up on messages and keeps failed replies as drafts for you to review.
+- Search all tasks on the single-column phone board. Board and Sessions remember their filters and scroll positions when you switch tabs.
+- Open a full-screen conversation on your phone and switch to the Agent trace without losing your place in either view. You can still edit drafts offline and reply if a secondary refresh fails.
+- Use the phone Inbox to review tasks that need attention, jump to the first unread message, and move to the next task. Quick replies add editable text to your draft without sending it.
 
 ## [0.2.19] - 2026-12-12
 
