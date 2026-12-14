@@ -107,7 +107,7 @@ for (const [locale, width] of [['zh-CN', 320], ['en', 1280]]) {
   });
 }
 
-async function phoneFixture(t) {
+async function phoneFixture(t, { idleCount = 0, timersFail = false } = {}) {
   const context = await browser.newContext({
     locale: 'zh-CN', viewport: { width: 393, height: 659 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce',
   });
@@ -120,6 +120,10 @@ async function phoneFixture(t) {
     createdAt: new Date(Date.now() - 14 * 86400000).toISOString(),
     session: { ...active.session, id: 'ses_old', requirementId: 'req_old', state: 'failed', lastError: '验证失败' },
   };
+  const idle = Array.from({ length: idleCount }, (_, i) => ({
+    ...active, id: 'req_idle_' + i, title: '未开始的任务 ' + i, status: 'todo',
+    session: { ...active.session, id: 'ses_idle_' + i, state: 'idle', requirementId: 'req_idle_' + i },
+  }));
   const messages = Array.from({ length: 24 }, (_, i) => ({
     id: 'msg_' + i, sequence: i + 1, requirementId: active.id, sourceRequirementId: null,
     body: '进度更新 ' + i + ' 已检查导入设置和回滚情况。', attachments: [], author: 'rd_agent', createdAt: active.createdAt,
@@ -138,7 +142,8 @@ async function phoneFixture(t) {
   await context.route('**/api/**', route => {
     const { pathname, searchParams } = new URL(route.request().url());
     requests.push({ pathname, searchParams, method: route.request().method() });
-    if (pathname === '/api/requirements') return route.fulfill({ json: { items: [active, old] } });
+    if (pathname === '/api/requirements') return route.fulfill({ json: { items: [...idle, active, old] } });
+    if (timersFail && pathname.endsWith('/timers')) return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
     if (pathname === '/api/search') return route.fulfill({ json: {
       items: [{ requirementId: active.id, kind: 'message', excerpt: '匹配的历史消息' }],
     } });
@@ -154,8 +159,104 @@ async function phoneFixture(t) {
   await page.goto(baseUrl);
   const button = name => page.getByRole('button', { name, exact: typeof name === 'string' });
   await page.getByRole('heading', { name: old.title }).waitFor();
-  return { page, button, requests, active, old, messages };
+  return { page, button, requests, active, old, messages, data };
 }
+
+void test('phone views have independent filters and scroll positions and share visible previews', async t => {
+  const { page, button, active, requests, messages } = await phoneFixture(t, { idleCount: 12 });
+  await button('搜索').tap();
+  await page.getByLabel('筛选 Agent').selectOption('codex');
+  await button('搜索').tap();
+  await button(/执行中 1/).tap();
+  await page.getByText(messages.at(-1).body).waitFor();
+  await button(/全部 14/).tap();
+  await page.evaluate(() => window.scrollTo(0, 460));
+  await button('会话').tap();
+  const retry = button('重试原会话');
+  await retry.waitFor();
+  const box = await retry.boundingBox();
+  assert.ok(box.height >= 44 && box.y + box.height < 600);
+  assert.equal(await page.getByLabel('筛选 Agent').isVisible(), false);
+  await button(/执行中 1/).tap();
+  await page.getByRole('heading', { name: active.title }).waitFor();
+  await button('需求').tap();
+  await page.waitForFunction(() => Math.abs(scrollY - 460) < 2);
+  assert.equal(await button(/全部 14/).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByLabel('筛选 Agent').inputValue(), 'codex');
+  await button('会话').tap();
+  assert.equal(await button(/执行中 1/).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  await page.getByText(messages.at(-1).body).waitFor();
+  assert.equal(requests.filter(r => r.searchParams.get('limit') === '1').length, 1);
+  await page.getByRole('heading', { name: active.title }).tap();
+  await button('对话').waitFor();
+});
+
+void test('phone trace and conversation retain separate reading positions while catching up', async t => {
+  const { page, button, active, data, messages, requests } = await phoneFixture(t);
+  const events = Array.from({ length: 26 }, (_, i) => ({
+    ...data.trace[0], id: 'event_' + i, sequence: i + 1, toolCallId: 'tool_' + i, title: '检查任务 ' + i,
+  }));
+  await page.route('**/trace', route => route.fulfill({ json: { items: events } }));
+  await button(/执行中 1/).tap();
+  await page.getByRole('heading', { name: active.title }).tap();
+  const viewport = page.getByRole('dialog').locator('[data-slot=scroll-area-viewport]');
+  const expectTop = top => page.waitForFunction(y => {
+    const el = document.querySelector('[data-slot=scroll-area-viewport]');
+    return el && Math.abs(el.scrollTop - y) < 2;
+  }, top);
+  const expectBottom = () => page.waitForFunction(() => {
+    const el = document.querySelector('[data-slot=scroll-area-viewport]');
+    return el?.scrollTop > 600 && el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+  });
+  await expectBottom();
+  await viewport.evaluate(el => el.scrollTop = 450);
+  await button('返回底部').waitFor();
+  await button('Agent 执行轨迹').tap();
+  await expectBottom();
+  await viewport.evaluate(el => el.scrollTop = 220);
+  await expectTop(220);
+  messages.push({ ...messages.at(-1), id: 'msg_extra', sequence: 25, body: '查看轨迹时的新消息' });
+  await button('对话').tap();
+  await viewport.getByText('查看轨迹时的新消息').waitFor();
+  await expectTop(450);
+  assert.ok(requests.some(r => r.searchParams.get('after') === '24'));
+  assert.equal(requests.filter(r => r.searchParams.get('limit') === '100' && !r.searchParams.has('after')).length, 1);
+  await button('Agent 执行轨迹').tap();
+  await expectTop(220);
+  await button('对话').tap();
+  await expectTop(450);
+  await button('返回看板').tap();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  await page.getByText('查看轨迹时的新消息').waitFor();
+});
+
+void test('phone timer failures keep the board and replies available and a refresh clears the warning', async t => {
+  const { page, button, active, messages } = await phoneFixture(t, { timersFail: true });
+  await page.getByText('定时唤醒加载失败').waitFor();
+  await button(/执行中 1/).tap();
+  await page.getByRole('heading', { name: active.title }).tap();
+  const dialog = page.getByRole('dialog');
+  const input = dialog.locator('textarea');
+  await dialog.getByText(messages.at(-1).body).waitFor();
+  await input.fill('继续测试');
+  messages.push({ ...messages.at(-1), sequence: 25, id: 'msg_catchup', body: '刚刚恢复的消息' });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await dialog.getByText('刚刚恢复的消息').waitFor();
+  await dialog.getByText('定时唤醒加载失败').waitFor();
+  assert.equal(await button('发送回复').isEnabled(), true);
+  await page.route('**/timers', route => route.fulfill({ json: { items: [] } }));
+  await dialog.getByRole('button', { name: '刷新' }).tap();
+  await dialog.getByRole('alert').waitFor({ state: 'hidden' });
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await dialog.getByText(/最后同步于/).waitFor();
+  assert.equal(await button('发送回复').isDisabled(), true);
+  await input.fill('断线时修改草稿');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await dialog.getByRole('alert').waitFor({ state: 'hidden' });
+  assert.equal(await input.inputValue(), '断线时修改草稿');
+  assert.equal(await button('发送回复').isEnabled(), true);
+});
 
 void test('phone board surfaces old failures, searches across states, and retains selection on back', async t => {
   const { page, button, active, old, messages } = await phoneFixture(t);
