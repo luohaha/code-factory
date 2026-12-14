@@ -243,19 +243,23 @@ void test('phone quick replies append to a draft and preserve attachments across
   const dialog = page.getByRole('dialog');
   await dialog.getByText(old.title, { exact: true }).first().waitFor();
   const input = dialog.locator('textarea');
+  await button('完成').waitFor();
+  assert.equal(await button(/^(继续执行|重新检查)$/).count(), 0);
   await input.fill('请保留现有接口');
   await button('消息工具').tap();
   await dialog.locator('input[type="file"]').setInputFiles({
     name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('fixture'),
   });
-  await button('继续执行').tap();
-  const combined = '请保留现有接口\n请继续执行剩余任务。';
+  assert.equal(await button(/^(继续执行|重新检查)$/).count(), 0);
+  await button('总结进展').tap();
+  const combined = '请保留现有接口\n请总结当前进展、遇到的阻碍和剩余工作。';
   assert.equal(await input.inputValue(), combined);
   await dialog.getByText('notes.txt').waitFor();
   await button('下一项').tap();
   await dialog.getByText(active.title, { exact: true }).first().waitFor();
   assert.equal(await input.inputValue(), '');
   await button('消息工具').tap();
+  assert.equal(await button(/^(继续执行|重新检查)$/).count(), 0);
   await button('补充测试').tap();
   assert.equal(await input.inputValue(), '请为本次改动补充回归测试并运行。');
   await button('下一项').tap();

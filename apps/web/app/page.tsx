@@ -2133,8 +2133,7 @@ function RequirementComposer({
               onCancel={onCancelAgentTimer}
             />
             {phone && tools && (
-              <PhoneQuickReplies apiUrl={apiUrl} id={requirement.id} busy={busy || !canWrite} inputRef={inputRef}
-                mode={requirement.status === 'waiting_confirmation' ? 'extra' : 'all'} />
+              <PhoneQuickReplies apiUrl={apiUrl} id={requirement.id} busy={busy || !canWrite} inputRef={inputRef} />
             )}
             {!phone && <span className="truncate text-[9px] text-muted-foreground">{t('Enter to send · Up to 6 attachments')}</span>}
           </div>
@@ -2802,27 +2801,24 @@ function RequirementDetail({
             {phone && requirement.status === 'waiting_confirmation' && (
               <div className="mt-4 space-y-2">
                 {requirement.session.lastError && <p className="text-sm wrap-anywhere text-destructive">{requirement.session.lastError}</p>}
-                <div className="flex flex-wrap items-center gap-2">
-                  <PhoneQuickReplies mode="inline" apiUrl={apiUrl} id={requirement.id} busy={busy} inputRef={messageInputRef} />
-                  <AlertDialog>
-                    <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
-                      <Check />{t('Complete')}
-                    </AlertDialogTrigger>
-                    <AlertDialogContent data-phone-form>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
-                        <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
-                        {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-                        <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
-                          {t('Complete')}
-                        </AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                </div>
+                <AlertDialog>
+                  <AlertDialogTrigger render={<Button variant="outline" disabled={busy || offline} />}>
+                    <Check />{t('Complete')}
+                  </AlertDialogTrigger>
+                  <AlertDialogContent data-phone-form>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{t('Confirm completion?')}</AlertDialogTitle>
+                      <AlertDialogDescription className="wrap-anywhere">{requirement.title}</AlertDialogDescription>
+                      {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+                      <AlertDialogAction disabled={busy || offline} onClick={() => void onConfirm().catch(() => undefined)}>
+                        {t('Complete')}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </div>
             )}
             {phone && requirement.status === 'todo' && (
