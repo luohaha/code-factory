@@ -15,7 +15,7 @@ export function usePhoneLayout() {
 
 // Safari can pan and shrink the visual viewport without resizing the layout viewport.
 export function bindPhoneViewport(scroller: HTMLDivElement, following: () => boolean) {
-  const surface = scroller.closest<HTMLElement>('[data-phone-detail]');
+  const surface = scroller.closest<HTMLElement>('[data-phone-viewport]');
   if (!surface) return;
   const viewport = window.visualViewport;
   const resize = () => {

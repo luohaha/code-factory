@@ -194,7 +194,7 @@ body {
 [data-phone-detail] {
   position: fixed;
   inset: 0;
-  height: 100dvh;
+  height: 100lvh;
   width: 100% !important;
   max-width: none !important;
   border: 0;

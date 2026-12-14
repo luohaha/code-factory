@@ -414,6 +414,7 @@ void test('phone composer follows the keyboard, preserves drafts and catches up 
   await page.waitForFunction(() => document.querySelector('[data-slot=scroll-area-viewport]').scrollTop === 0);
   await button('返回底部').tap();
   await atBottom();
+  await input.tap();
   // Model iOS's smaller visual viewport with an unchanged layout viewport.
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, 'height', { value: 400, configurable: true });
@@ -421,9 +422,18 @@ void test('phone composer follows the keyboard, preserves drafts and catches up 
     window.visualViewport.dispatchEvent(new Event('resize'));
   });
   await atBottom();
-  const bounds = await input.boundingBox();
-  assert.ok(bounds.y + bounds.height <= 420);
+  const composerBottom = () => dialog.locator('.phone-composer').evaluate(el => el.getBoundingClientRect().bottom);
+  assert.equal(await composerBottom(), 420);
   assert.ok((await viewport.boundingBox()).height >= 270);
+  // Safari's translucent browser controls can reveal the board outside the visual viewport.
+  assert.ok(await dialog.evaluate(el => [1, window.innerHeight - 1].every(y =>
+    el.contains(document.elementFromPoint(window.innerWidth / 2, y)),
+  )));
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'offsetTop', { value: 60, configurable: true });
+    window.visualViewport.dispatchEvent(new Event('scroll'));
+  });
+  assert.equal(await composerBottom(), 460);
   await input.fill('第一行');
   await input.press('Enter');
   assert.equal(await input.inputValue(), '第一行\n');
@@ -431,6 +441,12 @@ void test('phone composer follows the keyboard, preserves drafts and catches up 
   assert.equal(sends().length, 0);
   await send.tap();
   await dialog.getByText('未收到发送回执').waitFor();
+  await page.evaluate(() => {
+    delete window.visualViewport.height;
+    delete window.visualViewport.offsetTop;
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(await composerBottom(), page.viewportSize().height);
   await page.evaluate(() => window.testStream.onerror(new Event('error')));
   await button('重新连接').waitFor();
   assert.equal(await send.isDisabled(), true);

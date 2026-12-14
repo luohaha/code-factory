@@ -2617,7 +2617,7 @@ function RequirementDetail({
     </>
   );
 
-  const content = (
+  const body = (
     <>
         {phone ? phoneHeader : !standalone ? header : null}
 
@@ -2871,6 +2871,11 @@ function RequirementDetail({
         ) : null}
     </>
   );
+
+  // Keep the sheet behind Safari's translucent controls when the keyboard shrinks the visible area.
+  const content = phone ? (
+    <div data-phone-viewport className="absolute inset-x-0 top-0 flex h-dvh flex-col">{body}</div>
+  ) : body;
 
   if (standalone) {
     return <section data-phone-detail={phone || undefined} className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col bg-background text-sm">{content}</section>;
