@@ -6,6 +6,13 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-14
+
+### Added
+
+- Use the single-column phone board to find tasks that need attention, see what's running, or search across all tasks.
+- Open a full-screen conversation on your phone and switch between messages, Requirement details, and the Agent trace. When you reconnect, the dashboard catches up on messages and keeps failed replies as drafts for you to review.
+
 ## [0.2.19] - 2026-12-12
 
 ### Fixed
