@@ -6,6 +6,14 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-14
+
+### Added
+
+- Search all tasks on the single-column phone board. Board and Sessions remember their filters and scroll positions when you switch tabs.
+- Open a full-screen conversation on your phone and switch to the Agent trace without losing your place in either view. You can still edit drafts offline and reply if a secondary refresh fails.
+- Use the phone Inbox to review tasks that need attention, jump to the first unread message, and move to the next task. Quick replies add editable text to your draft without sending it.
+
 ## [0.2.19] - 2026-12-12
 
 ### Fixed
