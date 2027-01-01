@@ -12,14 +12,15 @@ usage() {
 Usage: scripts/dev.sh [command] [--workspace DIR] [-- CLI_OPTIONS...]
 
 Commands:
-  up       Install missing dependencies, build, npm link, and restart the daemon (default)
-  build    Install missing dependencies and build Agent Manager and dashboard
+  up       Refresh dependencies, build, npm link, and restart the daemon (default)
+  build    Refresh dependencies and build Agent Manager and dashboard
   link     Globally link the existing build with npm link
   start    Start the existing build as a daemon
   restart  Restart the existing build, reusing saved options unless replacements are given
   stop     Stop the workspace daemon
   status   Show the workspace daemon status
 
+up and build run npm ci per package on first use or when package-lock.json changes.
 The managed workspace defaults to the directory from which this script is called.
 CLI options such as --port 4311 and --open are forwarded to up/start/restart.
 EOF
@@ -62,12 +63,22 @@ esac
 
 workspace_root=$(CDPATH= cd -- "$workspace_root" && pwd -P)
 
+ensure_dependencies() (
+  cd "$1"
+  stamp=node_modules/.code-factory-dev.cksum
+  checksum=$(cksum < package-lock.json)
+  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$checksum" ]; then
+    return 0
+  fi
+
+  printf 'Running npm ci in %s\n' "$1"
+  npm ci
+  printf '%s\n' "$checksum" > "$stamp"
+)
+
 build() {
-  for package_root in "$manager_root" "$web_root"; do
-    if [ ! -d "$package_root/node_modules" ]; then
-      (cd "$package_root" && npm ci)
-    fi
-  done
+  ensure_dependencies "$manager_root"
+  ensure_dependencies "$web_root"
   (cd "$manager_root" && npm run build)
 }
 

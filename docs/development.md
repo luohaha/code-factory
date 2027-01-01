@@ -42,7 +42,9 @@ For local testing, use the development script from the repository root:
 ./scripts/dev.sh --port 4311
 ~~~
 
-The default `up` command installs dependencies with `npm ci` in either package if its `node_modules/` directory is missing, builds Agent Manager and the bundled dashboard, runs `npm link`, then starts or restarts the workspace daemon. Repeating it rebuilds the checkout and reloads the running service. It reuses the daemon's previous start options unless you supply replacements; `--port 4311` selects a separate local test port. Add `--open` to open the dashboard. Existing dependency installations are reused; run `npm ci` manually after lockfile changes.
+Both `up` and `build` check Agent Manager and the dashboard independently. On first use, the script runs `npm ci` for each package, even if `node_modules/` already exists. After each successful install it saves a checksum of that package's `package-lock.json` under `node_modules/`. Later builds run `npm ci` only for packages whose lockfile contents changed or whose checksum is missing.
+
+The default `up` command builds Agent Manager and the bundled dashboard, runs `npm link`, then starts or restarts the workspace daemon. It reuses the daemon's previous start options unless you supply replacements. Use `--port 4311` to select a separate local test port and `--open` to open the dashboard.
 
 The managed workspace defaults to the directory from which you invoke the script. To manage another repository, pass `--workspace` before the Agent Manager options, or call the script by its absolute path from that repository:
 
