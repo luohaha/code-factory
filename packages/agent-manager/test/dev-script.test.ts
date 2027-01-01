@@ -23,6 +23,9 @@ function fixture() {
   for (const directory of [manager, web, workspace, commands, join(repository, 'scripts')]) {
     mkdirSync(directory, { recursive: true });
   }
+  for (const directory of [manager, web]) {
+    writeFileSync(join(directory, 'package-lock.json'), '{"version":"1.0.0"}');
+  }
   copyFileSync(new URL('../../../scripts/dev.sh', import.meta.url), script);
   writeFileSync(log, '');
 
@@ -110,13 +113,62 @@ test('dev script lifecycle commands use the checkout CLI and selected workspace 
   }
 });
 
+test('dev script checks lockfile contents independently for each package', { skip: process.platform === 'win32' }, () => {
+  const context = fixture();
+  try {
+    const expectBuild = (...installs: string[]) => {
+      const before = context.invocations().length;
+      const result = context.run(['build']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(context.invocations().slice(before), [
+        ...installs.map((cwd) => ({ command: 'npm', args: ['ci'], cwd })),
+        { command: 'npm', args: ['run', 'build'], cwd: context.manager },
+      ]);
+    };
+
+    // Simulate a checkout with node_modules left by an older dev script.
+    for (const directory of [context.manager, context.web]) mkdirSync(join(directory, 'node_modules'));
+    expectBuild(context.manager, context.web);
+    writeFileSync(join(context.web, 'package-lock.json'), '{"version":"1.0.0"}');
+    expectBuild();
+    writeFileSync(join(context.web, 'package-lock.json'), '{"version":"1.0.1"}');
+    expectBuild(context.web);
+    writeFileSync(join(context.manager, 'package-lock.json'), '{"version":"1.0.1"}');
+    expectBuild(context.manager);
+    rmSync(join(context.web, 'node_modules'), { recursive: true });
+    expectBuild(context.web);
+  } finally {
+    context.close();
+  }
+});
+
+test('dev script stops on a failed install and retries it on the next build', { skip: process.platform === 'win32' }, () => {
+  const context = fixture();
+  try {
+    assert.equal(context.run(['build']).status, 0);
+    writeFileSync(join(context.web, 'package-lock.json'), '{"version":"1.0.1"}');
+    const before = context.invocations().length;
+    const failure = context.run(['up'], { DEV_SCRIPT_FAIL: 'npm:ci' });
+    assert.equal(failure.status, 42, failure.stderr);
+    assert.equal(context.run(['build']).status, 0);
+    assert.deepEqual(context.invocations().slice(before), [
+      { command: 'npm', args: ['ci'], cwd: context.web },
+      { command: 'npm', args: ['ci'], cwd: context.web },
+      { command: 'npm', args: ['run', 'build'], cwd: context.manager },
+    ]);
+  } finally {
+    context.close();
+  }
+});
+
 test('dev script build reuses dependencies and stops before linking or restarting on failure', { skip: process.platform === 'win32' }, () => {
   const context = fixture();
   try {
-    for (const directory of [context.manager, context.web]) mkdirSync(join(directory, 'node_modules'));
+    assert.equal(context.run(['build']).status, 0);
+    const before = context.invocations().length;
     const result = context.run(['up'], { DEV_SCRIPT_FAIL: 'npm:run build' });
     assert.equal(result.status, 42, result.stderr);
-    assert.deepEqual(context.invocations(), [
+    assert.deepEqual(context.invocations().slice(before), [
       { command: 'npm', args: ['run', 'build'], cwd: context.manager },
     ]);
   } finally {
