@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { Activity, ArrowRight, CheckCircle2, ChevronRight, Inbox, Mail, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { requirementLabel, requirementTone, sessionLabel, sessionTone, tones } from '@/components/board';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
 import type { RequirementDto, SearchResultDto } from '@/lib/agent-manager-client';
@@ -13,15 +14,13 @@ function needsAttention(item: RequirementDto) {
 }
 
 function displayState(item: RequirementDto, sessions: boolean): [TranslationKey, string] {
-  if (item.session.state === 'failed') return ['Failed', 'text-rose-700 dark:text-rose-300'];
-  if (item.session.state === 'running') return ['Running', 'text-emerald-700 dark:text-emerald-300'];
-  if (sessions && item.session.state === 'idle') return ['Idle', 'text-muted-foreground'];
-  if (sessions && item.session.state === 'completed') return ['Completed', 'text-muted-foreground'];
-  if (!sessions && item.status === 'waiting_confirmation') return ['To confirm', 'text-violet-700 dark:text-violet-300'];
-  if (item.session.state === 'waiting_human') return ['Waiting for human', 'text-violet-700 dark:text-violet-300'];
-  if (item.status === 'todo') return ['To do', 'text-sky-700 dark:text-sky-300'];
-  if (item.status === 'doing') return ['In progress', 'text-amber-700 dark:text-amber-300'];
-  return ['Done', 'text-muted-foreground'];
+  const state = item.session.state;
+  if (sessions || state === 'failed' || state === 'running') {
+    return [sessionLabel[state], sessionTone[state]];
+  }
+  if (item.status === 'waiting_confirmation') return ['To confirm', requirementTone.waiting_confirmation];
+  if (state === 'waiting_human') return [sessionLabel[state], sessionTone[state]];
+  return [requirementLabel[item.status], requirementTone[item.status]];
 }
 
 // Fetch at most one message per visible row. A preview failure must not block opening the task.
@@ -48,9 +47,9 @@ function MessagePreview({ previews, item }: { previews: PhonePreviews; item: Req
 }
 
 const categories = [
-  { key: 'failed', label: 'Failed', icon: TriangleAlert, tone: 'text-rose-700 dark:text-rose-300' },
-  { key: 'waiting', label: 'To confirm', icon: CheckCircle2, tone: 'text-violet-700 dark:text-violet-300' },
-  { key: 'running', label: 'Running', icon: Activity, tone: 'text-emerald-700 dark:text-emerald-300' },
+  { key: 'failed', label: 'Failed', icon: TriangleAlert, tone: tones.failed },
+  { key: 'waiting', label: 'To confirm', icon: CheckCircle2, tone: tones.waiting },
+  { key: 'running', label: 'Running', icon: Activity, tone: tones.active },
   { key: 'unread', label: 'Unread', icon: Mail, tone: 'text-sky-700 dark:text-sky-300' },
 ] as const;
 
@@ -134,16 +133,16 @@ export function PhoneRequirements({ previews, items, matches, searching, loading
       {inbox ? <InboxSummary {...inbox} open={onOpen} /> : !matches && (
         <div className="grid grid-cols-[1.3fr_1fr_0.85fr] gap-1 border-b bg-card px-3 pb-2">
           {filters.map(({ key, name, rows }) => (
-            <Button key={key} variant={selected === key ? 'default' : 'ghost'} aria-pressed={selected === key}
-              className="h-11 min-w-0 gap-1 px-1 text-[13px]" onClick={() => onSelect(key)}>
-              {t(name)} <span className="text-xs tabular-nums opacity-80">{rows.length}</span>
+            <Button key={key} variant="ghost" aria-pressed={selected === key}
+              className="h-11 min-w-0 gap-1 px-1 text-[13px] text-muted-foreground aria-pressed:bg-secondary aria-pressed:text-foreground" onClick={() => onSelect(key)}>
+              {t(name)} <span className="min-w-4 rounded bg-card px-1 text-xs leading-5 tabular-nums">{rows.length}</span>
             </Button>
           ))}
         </div>
       )}
       <div className={inbox ? 'px-3 pb-3 pt-1' : 'p-3'}>
         {rows.length ? (
-          <div className="divide-y overflow-hidden rounded-2xl border bg-card">
+          <div className="divide-y overflow-hidden rounded-xl border bg-card">
             {rows.map(item => {
               const [label, color] = displayState(item, !!sessions);
               const match = matches?.get(item.id);
@@ -153,11 +152,11 @@ export function PhoneRequirements({ previews, items, matches, searching, loading
                   <button type="button" onClick={() => onOpen(item.id)}
                     className="relative block w-full min-w-0 px-4 py-3 text-left [overflow-wrap:anywhere] active:bg-muted">
                     <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <span className={`inline-flex items-center gap-1.5 font-medium ${color}`}>
-                        {item.session.state === 'failed' ? <TriangleAlert className="size-3.5" /> : <span className="size-2 rounded-full bg-current" />}
+                      <span className={`inline-flex items-center gap-1.5 rounded bg-current/8 px-1.5 py-0.5 font-medium ${color}`}>
+                        {item.session.state === 'failed' ? <TriangleAlert className="size-3.5" /> : <span className="size-1.5 rounded-full bg-current" />}
                         {t(label)}
                       </span>
-                      <span>·</span><span className="min-w-0 truncate">{sessions ? sessions.configuration(item) : item.provider}</span>
+                      <span className="min-w-0 truncate">{sessions ? sessions.configuration(item) : item.provider}</span>
                       <span className="ml-auto flex shrink-0 items-center gap-2">
                         {age(sessions ? item.session.updatedAt : item.updatedAt)}
                         {count > 0 && (

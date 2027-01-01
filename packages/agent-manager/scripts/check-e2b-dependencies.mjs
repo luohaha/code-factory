@@ -19,9 +19,9 @@ const minimatchPackage = globRequire('minimatch/package.json');
 const tarPackagePath = e2bRequire.resolve('tar/package.json');
 const tarPackage = e2bRequire('tar/package.json');
 assert.equal(require('e2b/package.json').version, '2.61.0');
-assert.equal(globPackage.version, '14.0.6');
-assert.ok(satisfies(minimatchPackage.version, '^11.0.10'), `Unexpected minimatch ${minimatchPackage.version}`);
-assert.equal(tarPackage.version, '8.0.5');
+assert.equal(globPackage.version, '15.0.21');
+assert.ok(satisfies(minimatchPackage.version, '^11.0.33'), `Unexpected minimatch ${minimatchPackage.version}`);
+assert.equal(tarPackage.version, '8.2.4');
 if (process.argv[2]) {
   const sdk = join(packageRoot, 'dist', 'node_modules', 'e2b');
   assert.equal(require.resolve('e2b/package.json'), join(sdk, 'package.json'));

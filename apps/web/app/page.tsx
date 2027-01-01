@@ -16,7 +16,13 @@ import {
   Bot,
   ChartNoAxesColumn,
   Check,
-  CircleDot,
+  CalendarDays,
+  Circle,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  CirclePause,
+  CircleX,
   Clock3,
   Download,
   Ellipsis,
@@ -24,9 +30,15 @@ import {
   FolderGit2,
   ExternalLink,
   GitBranch,
+  GitMerge,
   GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  Hourglass,
   Inbox,
+  Layers,
   LayoutDashboard,
+  ListTree,
   Languages,
   LoaderCircle,
   MessagesSquare,
@@ -37,6 +49,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Repeat2,
   RotateCcw,
   ScanSearch,
   Search,
@@ -54,6 +67,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { BoardColumn, type BoardColumnSpec, BoardMetric, requirementLabel, requirementTone, sessionLabel, sessionTone, StatusLabel, tones } from '@/components/board';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
   AlertDialog,
@@ -207,78 +221,48 @@ const timeRangeMilliseconds: Record<Exclude<TimeRange, 'all'>, number> = {
 };
 const filterClockIntervalMilliseconds = 60_000;
 
-const requirementColumns: Array<{
-  status: RequirementStatus;
-  title: TranslationKey;
-  tone: string;
-}> = [
-  { status: 'todo', title: 'To do', tone: 'bg-sky-500' },
-  { status: 'doing', title: 'In progress', tone: 'bg-amber-500' },
-  { status: 'waiting_confirmation', title: 'To confirm', tone: 'bg-violet-500' },
-  { status: 'done', title: 'Done', tone: 'bg-emerald-600' },
+const dashboardViews = [
+  { key: 'requirements', label: 'Board', icon: LayoutDashboard, title: 'Requirement board' },
+  { key: 'relationships', label: 'Tree', icon: Network, title: 'Requirement relationship tree' },
+  { key: 'pull_requests', label: 'PRs', icon: GitPullRequest, title: 'Pull Requests' },
+  { key: 'sessions', label: 'Sessions', icon: Activity, title: 'RD Agent Sessions' },
+  { key: 'sandboxes', label: 'Workspaces', icon: FolderGit2, title: 'Workspaces' },
+  { key: 'timers', label: 'Timers', icon: Clock3, title: 'Scheduled wake-ups' },
+  { key: 'usage', label: 'Usage', icon: ChartNoAxesColumn, title: 'Usage' },
+] as const;
+
+const requirementColumns: Array<BoardColumnSpec & { status: RequirementStatus }> = [
+  { status: 'todo', title: requirementLabel.todo, icon: CircleDashed, tone: requirementTone.todo },
+  { status: 'doing', title: requirementLabel.doing, icon: Activity, tone: requirementTone.doing },
+  { status: 'waiting_confirmation', title: 'To confirm', icon: Hourglass, tone: requirementTone.waiting_confirmation },
+  { status: 'done', title: requirementLabel.done, icon: CircleCheck, tone: requirementTone.done },
 ];
 
-const pullRequestColumns: Array<{ status: PullRequestStatus; title: TranslationKey; tone: string }> = [
-  { status: 'draft', title: 'DRAFT', tone: 'bg-slate-400' },
-  { status: 'open', title: 'OPEN', tone: 'bg-emerald-500' },
-  { status: 'closed', title: 'CLOSED', tone: 'bg-rose-500' },
-  { status: 'merged', title: 'MERGED', tone: 'bg-violet-500' },
+const pullRequestColumns: Array<BoardColumnSpec & { status: PullRequestStatus }> = [
+  { status: 'draft', title: 'Draft', icon: GitPullRequestDraft, tone: tones.neutral },
+  { status: 'open', title: 'Open', icon: GitPullRequest, tone: tones.success },
+  { status: 'closed', title: 'Closed', icon: GitPullRequestClosed, tone: tones.failed },
+  { status: 'merged', title: 'Merged', icon: GitMerge, tone: tones.merged },
 ];
 
-const sessionColumns: Array<{
-  state: SessionState;
-  title: TranslationKey;
-  tone: string;
-}> = [
-  { state: 'idle', title: 'IDLE', tone: 'bg-slate-400' },
-  { state: 'running', title: 'RUNNING', tone: 'bg-emerald-500' },
-  { state: 'waiting_human', title: 'WAITING FOR HUMAN', tone: 'bg-violet-500' },
-  { state: 'failed', title: 'FAILED', tone: 'bg-rose-500' },
-  { state: 'completed', title: 'COMPLETED', tone: 'bg-teal-600' },
+const sessionColumns: Array<BoardColumnSpec & { state: SessionState }> = [
+  { state: 'idle', title: sessionLabel.idle, icon: Circle, tone: sessionTone.idle },
+  { state: 'running', title: sessionLabel.running, icon: Activity, tone: sessionTone.running },
+  { state: 'waiting_human', title: sessionLabel.waiting_human, icon: Hourglass, tone: sessionTone.waiting_human },
+  { state: 'failed', title: sessionLabel.failed, icon: CircleAlert, tone: sessionTone.failed },
+  { state: 'completed', title: sessionLabel.completed, icon: CircleCheck, tone: sessionTone.completed },
 ];
 
-const agentTimerColumns: Array<{
-  status: AgentTimerDto['status'];
-  title: TranslationKey;
-  tone: string;
-}> = [
-  { status: 'active', title: 'ACTIVE', tone: 'bg-emerald-500' },
-  { status: 'completed', title: 'COMPLETED', tone: 'bg-violet-500' },
-  { status: 'cancelled', title: 'CANCELLED', tone: 'bg-slate-400' },
+const agentTimerColumns: Array<BoardColumnSpec & { status: AgentTimerDto['status'] }> = [
+  { status: 'active', title: 'Active', icon: Clock3, tone: tones.active },
+  { status: 'completed', title: 'Completed', icon: CircleCheck, tone: tones.success },
+  { status: 'cancelled', title: 'Cancelled', icon: CircleX, tone: tones.neutral },
 ];
 
-const workspaceColumns: Array<{
-  state: 'running' | 'idle';
-  title: TranslationKey;
-  tone: string;
-}> = [
-  { state: 'idle', title: 'Idle workspaces', tone: 'bg-slate-400' },
-  { state: 'running', title: 'Running workspaces', tone: 'bg-emerald-500' },
+const workspaceColumns: Array<BoardColumnSpec & { state: 'running' | 'idle' }> = [
+  { state: 'idle', title: 'Idle workspaces', icon: CirclePause, tone: tones.neutral },
+  { state: 'running', title: 'Running workspaces', icon: Activity, tone: tones.active },
 ];
-
-const stateLabel: Record<SessionState, TranslationKey> = {
-  idle: 'Idle',
-  running: 'Running',
-  waiting_human: 'Waiting for human',
-  failed: 'Failed',
-  completed: 'Completed',
-};
-
-const stateDot: Record<SessionState, string> = {
-  idle: 'bg-slate-400',
-  running: 'bg-emerald-500',
-  waiting_human: 'bg-violet-500',
-  failed: 'bg-rose-500',
-  completed: 'bg-teal-600',
-};
-
-const statusLabel: Record<RequirementStatus, TranslationKey> = {
-  todo: 'TODO',
-  doing: 'DOING',
-  waiting_confirmation: 'Awaiting confirmation',
-  done: 'DONE',
-  cancelled: 'Cancelled',
-};
 
 const authorLabel: Record<RequirementMessageDto['author'], TranslationKey> = {
   human: 'Human',
@@ -503,10 +487,12 @@ const maxAttachmentBytes = 20 * 1024 * 1024;
 const maxAttachmentsPerMessage = 6;
 
 function DeleteRequirementDialog({
+  compact,
   requirement,
   busy,
   onDelete,
 }: {
+  compact?: boolean;
   requirement: RequirementDto;
   busy: boolean;
   onDelete: () => void;
@@ -516,7 +502,8 @@ function DeleteRequirementDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
-      <AlertDialogTrigger render={<Button size="xs" variant="destructive" disabled={busy} />}>
+      <AlertDialogTrigger render={<Button size="xs" variant={compact ? 'ghost' : 'destructive'}
+        className={compact ? 'text-muted-foreground hover:bg-destructive/5 hover:text-destructive' : undefined} disabled={busy} />}>
         <Trash2 data-icon="inline-start" />{t('Delete')}
       </AlertDialogTrigger>
       <AlertDialogContent size="sm">
@@ -801,67 +788,65 @@ function RequirementCard({
 }) {
   const { t } = useI18n();
   return (
-    <article className="rounded-xl border border-border/80 bg-card p-3.5 shadow-[0_1px_2px_oklch(0.18_0.02_255/0.05)] transition hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-[0_8px_24px_oklch(0.18_0.02_255/0.08)]">
-      <div className="flex items-start justify-between gap-3">
-        <Badge variant="outline" className="h-5 rounded-md bg-muted/45 px-1.5 font-mono text-[10px] text-muted-foreground">
-          REQ-{shortId(requirement.id)}
-        </Badge>
-        <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
-          <Clock3 className="size-3" />{formatAge(requirement.updatedAt, t)}
-        </span>
+    <article className="board-card">
+      <div className="board-meta">
+        <span className="board-id">REQ-{shortId(requirement.id)}</span>
+        <StatusLabel tone={sessionTone[requirement.session.state]}>RD · {t(sessionLabel[requirement.session.state])}</StatusLabel>
       </div>
 
-      <button type="button" className="mt-2.5 block w-full min-w-0 overflow-hidden text-left" onClick={onOpen}>
-        <h3 className="line-clamp-2 text-[13px] leading-5 font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] hover:underline">{requirement.title}</h3>
-        <p className="mt-1 line-clamp-2 text-[10px] leading-4 text-muted-foreground [overflow-wrap:anywhere]">{requirement.description}</p>
+      <button type="button" className="group mt-2 block w-full rounded text-left" onClick={onOpen}>
+        <h3 className="board-title group-hover:underline">{requirement.title}</h3>
+        <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-muted-foreground">{requirement.description}</p>
       </button>
 
       {searchMatch ? (
-        <button type="button" className="mt-3 block w-full rounded-lg bg-sky-500/7 px-2.5 py-2 text-left" onClick={onOpen}>
-          <span className="flex items-center gap-1.5 text-[9px] font-semibold text-sky-700 dark:text-sky-300">
-            <Search className="size-3" />{t(searchKindLabel[searchMatch.kind])}
+        <button type="button" className="mt-3 block w-full rounded-md bg-primary/5 p-2 text-left text-xs hover:bg-primary/10" onClick={onOpen}>
+          <span className="flex items-center gap-1.5 font-medium text-primary">
+            <Search className="size-3.5" />{t(searchKindLabel[searchMatch.kind])}
           </span>
-          <span className="mt-1 line-clamp-2 block text-[10px] leading-4 text-foreground/75 [overflow-wrap:anywhere]">{searchMatch.excerpt || searchMatch.title}</span>
+          <span className="mt-1 line-clamp-2">{searchMatch.excerpt || searchMatch.title}</span>
         </button>
       ) : null}
 
       {requirement.session.lastError ? (
-        <div className="mt-3 flex items-start gap-2 rounded-lg bg-rose-500/8 px-2.5 py-2 text-[10px] leading-4 text-rose-700 dark:text-rose-300">
-          <TriangleAlert className="mt-0.5 size-3 shrink-0" />{requirement.session.lastError}
+        <div className={`mt-3 flex items-start gap-2 rounded-md bg-current/8 p-2 text-xs leading-5 ${tones.failed}`}>
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />{requirement.session.lastError}
         </div>
       ) : null}
 
-      <div className="mt-3 border-t border-border/70 pt-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className={`size-2 shrink-0 rounded-full ${stateDot[requirement.session.state]}`} />
-            <span className="text-[10px] font-medium">RD · {t(stateLabel[requirement.session.state])}</span>
-          </div>
-          <span className="max-w-32 shrink-0 truncate font-mono text-[9px] text-muted-foreground" title={agentConfigurationLabel(requirement)}>{agentConfigurationLabel(requirement)}</span>
-        </div>
-        <p className="mt-1.5 truncate font-mono text-[9px] text-muted-foreground">ses-{shortId(requirement.session.id)}</p>
+      <div className="board-meta mt-3 border-t pt-2">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <Bot className="size-4 shrink-0" />{agentConfigurationLabel(requirement)}
+        </span>
+        <time className="flex items-center gap-1 tabular-nums" dateTime={requirement.updatedAt}>
+          <Clock3 className="size-3.5" />{formatAge(requirement.updatedAt, t)}
+        </time>
       </div>
-
-      {requirement.status === 'todo' ? (
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <Button size="xs" disabled={busy} onClick={onStart}>
-            {busy ? <LoaderCircle className="animate-spin" /> : <Play data-icon="inline-start" />}{t('Start')}
-          </Button>
-          <DeleteRequirementDialog requirement={requirement} busy={busy} onDelete={onDelete} />
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-1">
+        <span className="board-id">ses-{shortId(requirement.session.id)}</span>
+        <div className="-mr-1.5 ml-auto flex items-center gap-1">
+          {requirement.status === 'todo' ? (
+            <>
+              <Button size="xs" variant="ghost" className="text-primary" disabled={busy} onClick={onStart}>
+                {busy ? <LoaderCircle className="animate-spin" /> : <Play data-icon="inline-start" />}{t('Start')}
+              </Button>
+              <DeleteRequirementDialog compact requirement={requirement} busy={busy} onDelete={onDelete} />
+            </>
+          ) : null}
+          {requirement.status === 'waiting_confirmation' ? (
+            <>
+              <Button size="xs" variant="ghost" disabled={busy} onClick={onOpen}><MessageSquareReply data-icon="inline-start" />{t('Reply')}</Button>
+              <Button size="xs" variant="ghost" className="text-primary" disabled={busy} onClick={onConfirm}><Check data-icon="inline-start" />{t('Complete')}</Button>
+            </>
+          ) : null}
+          {requirement.status === 'doing' && requirement.session.state !== 'running' ? (
+            <Button size="xs" variant="ghost" onClick={onOpen}><MessageSquareReply data-icon="inline-start" />{t('Open conversation')}</Button>
+          ) : null}
+          {requirement.status === 'done' ? (
+            <Button size="xs" variant="ghost" onClick={onOpen}><MessageSquareReply data-icon="inline-start" />{t('Reply')}</Button>
+          ) : null}
         </div>
-      ) : null}
-      {requirement.status === 'waiting_confirmation' ? (
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <Button size="xs" variant="outline" disabled={busy} onClick={onOpen}><MessageSquareReply data-icon="inline-start" />{t('Reply')}</Button>
-          <Button size="xs" disabled={busy} onClick={onConfirm}><Check data-icon="inline-start" />{t('Complete')}</Button>
-        </div>
-      ) : null}
-      {requirement.status === 'doing' && requirement.session.state !== 'running' ? (
-        <Button size="xs" variant="outline" className="mt-3 w-full" onClick={onOpen}><MessageSquareReply data-icon="inline-start" />{t('Open conversation')}</Button>
-      ) : null}
-      {requirement.status === 'done' ? (
-        <Button size="xs" variant="outline" className="mt-3 w-full" onClick={onOpen}><MessageSquareReply data-icon="inline-start" />{t('Reply')}</Button>
-      ) : null}
+      </div>
     </article>
   );
 }
@@ -874,20 +859,17 @@ function SessionCard({ requirement, busy, onOpen, onRetry }: {
 }) {
   const { t } = useI18n();
   return (
-    <article className="rounded-xl border border-border/80 bg-card p-3.5">
-      <button type="button" className="block w-full text-left" onClick={onOpen}>
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className={`size-2 rounded-full ${stateDot[requirement.session.state]}`} />
-            <span className="font-mono text-[10px] font-semibold">REQ-{shortId(requirement.id)}</span>
-          </div>
-          <Badge variant="secondary" className="h-5 max-w-40 truncate font-mono text-[9px]" title={agentConfigurationLabel(requirement)}>{agentConfigurationLabel(requirement)}</Badge>
-        </div>
-        <h3 className="mt-2.5 truncate text-xs font-semibold hover:underline">{requirement.title}</h3>
-        <p className="mt-1.5 truncate font-mono text-[9px] text-muted-foreground">ses-{shortId(requirement.session.id)}</p>
+    <article className="board-card">
+      <button type="button" className="group block w-full rounded text-left" onClick={onOpen}>
+        <div className="board-id">REQ-{shortId(requirement.id)}</div>
+        <h3 className="board-title mt-2 group-hover:underline">{requirement.title}</h3>
+        <p className="mt-3 flex min-w-0 items-center gap-1.5 border-t pt-2 text-xs text-muted-foreground">
+          <Bot className="size-4 shrink-0" />{agentConfigurationLabel(requirement)}
+        </p>
+        <p className="board-id mt-1">ses-{shortId(requirement.session.id)}</p>
       </button>
       {requirement.session.lastError ? (
-        <Button size="xs" variant="destructive" className="mt-3 w-full" disabled={busy} onClick={onRetry}>
+        <Button size="sm" variant="destructive" className="mt-3 w-full" disabled={busy} onClick={onRetry}>
           {busy ? <LoaderCircle className="animate-spin" /> : <RotateCcw data-icon="inline-start" />}{t('Retry original Session')}
         </Button>
       ) : null}
@@ -948,7 +930,7 @@ function ReviewAgentDialog({ client, requirement, activeReview, busy, modelCatal
         if (nextOpen) setSubmitError(null);
       }}
     >
-      <DialogTrigger render={<Button size="xs" disabled={disabled} />}>
+      <DialogTrigger render={<Button size="xs" variant="outline" disabled={disabled} />}>
         {disabled ? <LoaderCircle className="animate-spin" /> : <ScanSearch data-icon="inline-start" />}
         {activeReview ? t('Reviewing') : t('Request review')}
       </DialogTrigger>
@@ -1034,20 +1016,20 @@ function PullRequestCard({ client, pullRequest, requirement, activeReview, busy,
   onReview: (configuration: AgentConfiguration) => Promise<void>;
 }) {
   return (
-    <article className="rounded-xl border border-border/80 bg-card p-3.5 shadow-[0_1px_2px_oklch(0.18_0.02_255/0.05)]">
-      <div className="flex items-center justify-between gap-3">
-        <Badge variant="outline" className="h-5 font-mono text-[10px]">{pullRequest.repository}#{pullRequest.number}</Badge>
-        <span className="font-mono text-[9px] text-muted-foreground">{pullRequest.headSha.slice(0, 8)}</span>
+    <article className="board-card">
+      <div className="board-meta">
+        <span className="font-medium">{pullRequest.repository}#{pullRequest.number}</span>
+        <span className="board-id">{pullRequest.headSha.slice(0, 8)}</span>
       </div>
-      <a href={pullRequest.url} target="_blank" rel="noreferrer" className="mt-2.5 flex items-start gap-1.5 text-[13px] leading-5 font-semibold hover:underline">
-        <span className="min-w-0 flex-1">{pullRequest.title}</span><ExternalLink className="mt-0.5 size-3 shrink-0" />
+      <a href={pullRequest.url} target="_blank" rel="noreferrer" className="mt-2 flex items-start gap-1.5 rounded hover:underline">
+        <span className="min-w-0 flex-1 text-[15px] leading-5 font-semibold">{pullRequest.title}</span><ExternalLink className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
       </a>
-      <p className="mt-1 text-[10px] text-muted-foreground">{pullRequest.headBranch} → {pullRequest.baseBranch}</p>
+      <p className="mt-1 text-xs leading-5 text-muted-foreground">{pullRequest.headBranch} → {pullRequest.baseBranch}</p>
       {requirement ? (
-        <p className="mt-2 truncate text-[10px] text-foreground/75">REQ-{shortId(requirement.id)} · {requirement.title}</p>
+        <p className="mt-3 line-clamp-2 border-t pt-2 text-xs text-muted-foreground">REQ-{shortId(requirement.id)} · {requirement.title}</p>
       ) : null}
       {pullRequest.status === 'open' ? (
-        <div className="mt-3 border-t border-border/70 pt-3">
+        <div className="mt-2 flex justify-end">
           <ReviewAgentDialog client={client} requirement={requirement} activeReview={activeReview} busy={busy} modelCatalog={modelCatalog} onReview={onReview} />
         </div>
       ) : null}
@@ -1080,7 +1062,7 @@ function AgentTimerDetails({ timer, requirement, showRequirement = false }: {
           TIMER-{shortId(timer.id)}
           <span aria-hidden="true">·</span>
           <span className="flex items-center gap-1.5 font-sans font-medium">
-            <span className={`size-1.5 rounded-full ${status?.tone ?? 'bg-slate-400'}`} />
+            <span className={`size-1.5 rounded-full bg-current ${status?.tone ?? tones.neutral}`} />
             {status ? t(status.title) : timer.status.toUpperCase()}
           </span>
         </DialogDescription>
@@ -1143,30 +1125,23 @@ function AgentTimerCard({ timer, requirement, onOpenRequirement }: {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <article className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-[0_1px_2px_oklch(0.18_0.02_255/0.05)]">
+      <article className="board-card">
         <DialogTrigger
-          render={<button type="button" aria-label={`${t('Timer details')}: ${timer.description}`} className="group block w-full p-3.5 text-left transition-colors hover:bg-muted/25" />}
+          render={<button type="button" aria-label={`${t('Timer details')}: ${timer.description}`} className="group block w-full rounded text-left" />}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className={`size-2 shrink-0 rounded-full ${status?.tone ?? 'bg-slate-400'}`} />
-              <span className="truncate font-mono text-[10px] font-semibold">TIMER-{shortId(timer.id)}</span>
-            </div>
-            <span className="shrink-0 text-[9px] font-medium text-muted-foreground">
+          <div className="board-meta">
+            <span className="board-id">TIMER-{shortId(timer.id)}</span>
+            <StatusLabel tone={status?.tone ?? tones.neutral}>
               {status ? t(status.title) : timer.status.toUpperCase()}
-            </span>
+            </StatusLabel>
           </div>
-
-          <h3 className="mt-2.5 truncate text-xs font-semibold group-hover:underline">
-            {timer.description}
-          </h3>
-          <p className="mt-1.5 truncate text-[10px] text-foreground/75">
+          <h3 className="board-title mt-2 group-hover:underline">{timer.description}</h3>
+          <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
             REQ-{shortId(timer.requirementId)} · {requirement?.title ?? t('Requirement unavailable')}
           </p>
-
-          <div className="mt-2.5 flex items-center justify-between gap-3 text-[10px] text-muted-foreground">
-            <span className="truncate">{scheduleLabel}</span>
-            <span className="shrink-0">{eventLabel}: {eventTime ? formatTime(eventTime, locale) : '—'}</span>
+          <div className="board-meta mt-3 border-t pt-2">
+            <span>{scheduleLabel}</span>
+            <span className="tabular-nums">{eventLabel}: {eventTime ? formatTime(eventTime, locale) : '—'}</span>
           </div>
         </DialogTrigger>
       </article>
@@ -1211,7 +1186,7 @@ function RequirementPullRequestCard({ client, requirement, pullRequest, activeRe
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className="h-5 font-mono text-[10px]">{pullRequest.repository}#{pullRequest.number}</Badge>
             <span className="flex items-center gap-1.5 text-[9px] font-medium text-muted-foreground">
-              <span className={`size-1.5 rounded-full ${status?.tone ?? 'bg-slate-400'}`} />
+              <span className={`size-1.5 rounded-full bg-current ${status?.tone ?? tones.neutral}`} />
               {status ? t(status.title) : pullRequest.status.toUpperCase()}
             </span>
             <span className="font-mono text-[9px] text-muted-foreground">{pullRequest.headSha.slice(0, 8)}</span>
@@ -1286,7 +1261,7 @@ function NewRequirementDialog({ client, disabled, modelCatalog, sandboxes, onCre
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button size="sm" className="max-[390px]:size-8 max-[390px]:px-0" disabled={disabled} aria-label={t('New requirement')} title={t('New requirement')} />}>
+      <DialogTrigger render={<Button size="sm" className="h-8 gap-1.5 px-3 hover:bg-primary/95 max-[390px]:size-8 max-[390px]:px-0" disabled={disabled} aria-label={t('New requirement')} title={t('New requirement')} />}>
         <Plus data-icon="inline-start" /><span className="max-[390px]:hidden">{t('New')}</span>
       </DialogTrigger>
       <DialogContent data-phone-form={phone || undefined} className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-w-lg">
@@ -1396,7 +1371,7 @@ function ConnectionDialog({ apiUrl, onConnect }: { apiUrl: string; onConnect: (u
 
   return (
     <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (next) setValue(apiUrl); }}>
-      <DialogTrigger render={<Button variant="outline" size="icon" aria-label={t('Agent Manager connection settings')} />}><Settings2 /></DialogTrigger>
+      <DialogTrigger render={<Button variant="ghost" size="icon" title={t('Agent Manager connection settings')} aria-label={t('Agent Manager connection settings')} />}><Settings2 /></DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={submit}>
           <DialogHeader>
@@ -1521,7 +1496,7 @@ function ManagerConfigurationDialog({
         }
       }}
     >
-      <DialogTrigger render={<Button variant="outline" size="icon" disabled={disabled} aria-label={t('Agent Manager configuration')} />}>
+      <DialogTrigger render={<Button variant="ghost" size="icon" disabled={disabled} title={t('Agent Manager configuration')} aria-label={t('Agent Manager configuration')} />}>
         <SlidersHorizontal />
       </DialogTrigger>
       <DialogContent className="sm:max-w-2xl">
@@ -2533,10 +2508,10 @@ function RequirementDetail({
         <SheetHeader className={`shrink-0 border-b border-border py-4 pl-5 sm:pl-6 ${standalone ? 'bg-background pr-5 sm:pr-6' : `max-h-[40dvh] overflow-y-auto bg-card ${detailMode === 'conversation' ? 'pr-24' : 'pr-12'}`}`}>
           <div className="mb-2.5 flex items-center gap-2">
             <Badge variant="outline" className="font-mono text-[10px]">REQ-{shortId(requirement.id)}</Badge>
-            <Badge variant="secondary" className="text-[10px]">{t(statusLabel[requirement.status])}</Badge>
+            <Badge variant="secondary" className="text-[10px]">{t(requirementLabel[requirement.status])}</Badge>
             <span className="ml-auto flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <span className={`size-2 rounded-full ${stateDot[requirement.session.state]}`} />
-              {t(stateLabel[requirement.session.state])}
+              <span className={`size-2 rounded-full bg-current ${sessionTone[requirement.session.state]}`} />
+              {t(sessionLabel[requirement.session.state])}
             </span>
             {phone && conversationLink}
           </div>
@@ -2584,8 +2559,8 @@ function RequirementDetail({
         <div className="min-w-0 flex-1">
           <div className="truncate text-base leading-5 font-semibold">{requirement.title}</div>
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className={`size-2 rounded-full ${stateDot[requirement.session.state]}`} />
-            {t(detailMode === 'trace' ? 'Agent trace' : stateLabel[requirement.session.state])}
+            <span className={`size-2 rounded-full bg-current ${sessionTone[requirement.session.state]}`} />
+            {t(detailMode === 'trace' ? 'Agent trace' : sessionLabel[requirement.session.state])}
             <span className="truncate">· {workspaceName}</span>
           </div>
         </div>
@@ -4106,7 +4081,6 @@ function Dashboard() {
     setError(null);
   }
 
-  const cycleProvider = () => setProvider((current) => current === 'all' ? 'codex' : current === 'codex' ? 'claude-code' : current === 'claude-code' ? 'native-agent' : 'all');
   const activeSessions = requirements.filter((item) => item.session.state === 'running').length;
   const waitingHumans = requirements.filter((item) => item.session.state === 'waiting_human').length;
   const failures = requirements.filter((item) => item.session.state === 'failed').length;
@@ -4158,15 +4132,21 @@ function Dashboard() {
     time: lastSynced.toLocaleTimeString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
   }) : null;
   const phoneSearch = phoneBoard && view !== 'usage' && (searchOpen || !!query);
-  const showPhoneProvider = view !== 'pull_requests' && view !== 'sandboxes' && (phoneSearch || provider !== 'all');
-  const showPhoneRange = view !== 'inbox' && view !== 'sandboxes'
-    && (phoneSearch || (view !== 'requirements' && timeRange !== 'all'));
+  const showProvider = view !== 'pull_requests' && view !== 'sandboxes' && (!phone || phoneSearch || provider !== 'all');
+  const showRange = view !== 'inbox' && view !== 'sandboxes'
+    && (!phone || phoneSearch || (view !== 'requirements' && timeRange !== 'all'));
+  const filterStyle = phone
+    ? 'w-full [&_select]:h-11 [&_select]:text-base'
+    : 'max-sm:w-full [&_select]:h-9 [&_select]:text-[13px] sm:[&_select]:pl-9';
   const boardRangeLabel = phoneBoard && view === 'requirements' && !phoneSearch
     ? timeRangeOptions.find(option => option.value === timeRange)?.label : null;
+  const connectionLabel = connection === 'online' ? t('Agent Manager online')
+    : connection === 'offline' ? t('Agent Manager offline') : t('Reconnecting');
+  const connectionTone = connection === 'online' ? tones.success : connection === 'offline' ? tones.failed : tones.waiting;
   const tools = (
     <>
       {!standaloneId ? <Button
-        variant={notificationsEnabled && notificationAvailability === 'ready' ? 'secondary' : 'outline'}
+        variant={notificationsEnabled && notificationAvailability === 'ready' ? 'secondary' : 'ghost'}
         size="icon"
         aria-label={t(notificationButtonLabel)}
         title={t(notificationButtonLabel)}
@@ -4176,7 +4156,7 @@ function Dashboard() {
         {notificationsEnabled && notificationAvailability === 'ready' ? <BellRing /> : notificationAvailability === 'ready' || notificationAvailability === 'prompt' ? <Bell /> : <BellOff />}
       </Button> : null}
       <Button
-        variant="outline"
+        variant="ghost"
         size="icon"
         aria-label={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
         title={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
@@ -4184,10 +4164,10 @@ function Dashboard() {
       >
         {theme === 'dark' ? <Sun /> : <Moon />}
       </Button>
-      <Button variant="outline" size="sm" className="max-[390px]:size-8 max-[390px]:px-0" aria-label={t('Switch language')} onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}>
+      <Button variant="ghost" size="sm" className="h-8 max-[390px]:size-8 max-[390px]:px-0" aria-label={t('Switch language')} onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}>
         <Languages data-icon="inline-start" /><span className="max-[390px]:hidden">{locale === 'en' ? '中文' : t('English')}</span>
       </Button>
-      <Button variant="outline" size="icon" aria-label={t('Refresh')} disabled={loading} onClick={() => {
+      <Button variant="ghost" size="icon" title={t('Refresh')} aria-label={t('Refresh')} disabled={loading} onClick={() => {
         if (view === 'usage') setUsageRefresh((n) => n + 1);
         void reload(true);
       }}>
@@ -4232,7 +4212,7 @@ function Dashboard() {
   if (!apiUrlReady) return <main className="grid min-h-dvh place-items-center bg-background text-foreground">{t('Loading…')}</main>;
 
   return (
-    <main data-phone-board={phoneBoard || undefined} className={`${standaloneId ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-screen'} bg-background text-foreground`}>
+    <main data-phone-board={phoneBoard || undefined} className={`${standaloneId ? 'flex h-dvh flex-col overflow-hidden' : 'dashboard min-h-screen'} bg-background text-foreground`}>
       {phoneBoard ? (
         <header className="sticky top-0 z-30 bg-card">
           <div className="flex items-center gap-1 px-3 py-1.5">
@@ -4299,13 +4279,13 @@ function Dashboard() {
           </nav>
         </header>
       ) : !(phone && standaloneId && selectedRequirement) && (
-      <header className="sticky top-0 z-30 shrink-0 border-b border-border/80 bg-background/92 backdrop-blur-xl">
-        <div className={`flex items-center gap-2 px-3 sm:gap-3 sm:px-4 lg:px-6 ${standaloneId ? 'h-14' : 'flex-wrap py-2 xl:h-14 xl:flex-nowrap xl:py-0'}`}>
+      <header className="sticky top-0 z-30 shrink-0 border-b bg-background">
+        <div className={`flex items-center gap-2 px-3 sm:gap-3 sm:px-4 lg:px-6 ${standaloneId ? 'h-14' : 'flex-wrap py-2 xl:min-h-16 xl:flex-nowrap xl:py-0'}`}>
           <div className="flex shrink-0 items-center gap-2.5">
             <Image src="/logo.svg" alt="" aria-hidden="true" width={32} height={32} className="size-8 shrink-0" />
             <div className="hidden sm:block">
               <p className="text-sm leading-4 font-semibold tracking-[-0.02em]">Code Factory</p>
-              <p className="font-mono text-[9px] text-muted-foreground">v{version}</p>
+              <p className="font-mono text-[11px] leading-4 text-muted-foreground">v{version}</p>
             </div>
           </div>
 
@@ -4315,21 +4295,21 @@ function Dashboard() {
               <span className="hidden sm:inline">{t('Back to dashboard')}</span>
             </Button>
           ) : (
-          <nav className="order-last grid w-full min-w-0 grid-cols-[1.3fr_0.85fr_0.85fr_1fr] items-center gap-1 py-1 max-sm:[&_button]:px-1 max-sm:[&_button]:text-xs max-sm:[&_svg]:hidden sm:flex sm:flex-wrap xl:order-none xl:ml-3 xl:h-full xl:w-auto xl:flex-1 xl:py-0" aria-label={t('Main navigation')}>
-            <Button variant="ghost" size="sm" title={t('Requirement board')} className={view === 'requirements' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('requirements')}><LayoutDashboard data-icon="inline-start" />{t('Board')}</Button>
-            <Button variant="ghost" size="sm" title={t('Requirement relationship tree')} className={view === 'relationships' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('relationships')}><Network data-icon="inline-start" />{t('Tree')}</Button>
-            <Button variant="ghost" size="sm" title={t('Pull Requests')} className={view === 'pull_requests' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('pull_requests')}><GitPullRequest data-icon="inline-start" />{t('PRs')}</Button>
-            <Button variant="ghost" size="sm" className={view === 'sessions' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('sessions')}><Activity data-icon="inline-start" />{t('Sessions')}</Button>
-            <Button variant="ghost" size="sm" className={view === 'sandboxes' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('sandboxes')}><FolderGit2 data-icon="inline-start" />{t('Workspaces')}</Button>
-            <Button variant="ghost" size="sm" className={view === 'timers' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('timers')}><Clock3 data-icon="inline-start" />{t('Timers')}</Button>
-            <Button variant="ghost" size="sm" className={view === 'usage' ? 'bg-muted' : 'text-muted-foreground'} onClick={() => setView('usage')}><ChartNoAxesColumn data-icon="inline-start" />{t('Usage')}</Button>
+          <nav className="order-last grid w-full min-w-0 grid-cols-[1.3fr_0.85fr_0.85fr_1fr] items-center gap-1 max-sm:[&_button]:px-1 max-sm:[&_button]:text-xs max-sm:[&_svg]:hidden sm:flex sm:flex-wrap xl:order-none xl:ml-3 xl:w-auto xl:flex-1" aria-label={t('Main navigation')}>
+            {dashboardViews.map(({ key, label, icon: Icon, title }) => (
+              <Button key={key} variant="ghost" size="sm" title={t(title)} aria-current={view === key ? 'page' : undefined}
+                className="h-8 gap-1.5 px-2 text-muted-foreground aria-[current=page]:bg-secondary aria-[current=page]:text-foreground"
+                onClick={() => setView(key)}>
+                <Icon className="size-4" />{t(label)}
+              </Button>
+            ))}
           </nav>
           )}
 
-          <div className={`ml-auto flex items-center gap-1 sm:gap-2 ${standaloneId ? '' : 'min-w-0 flex-1 flex-wrap justify-end lg:flex-none lg:flex-nowrap'}`}>
-            <div title={workspaceLabel} className="hidden max-w-36 items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[10px] lg:flex 2xl:max-w-64">
-              <CircleDot className={`size-3 shrink-0 ${connection === 'online' ? 'text-emerald-500' : connection === 'reconnecting' ? 'text-amber-500' : 'text-rose-500'}`} />
-              <span className="truncate font-mono">{workspaceName}</span>
+          <div className={`ml-auto flex items-center gap-1 text-muted-foreground ${standaloneId ? '' : 'min-w-0 flex-1 flex-wrap justify-end lg:flex-none lg:flex-nowrap'}`}>
+            <div title={workspaceLabel} className="mr-2 hidden max-w-32 items-center gap-2 border-r pr-4 text-xs lg:flex 2xl:max-w-56">
+              <span className={`size-1.5 shrink-0 rounded-full bg-current ${connectionTone}`} title={connectionLabel} />
+              <span className="truncate">{workspaceName}</span>
             </div>
             {tools}
             {newRequirement}
@@ -4338,53 +4318,43 @@ function Dashboard() {
       </header>
       )}
 
-      {!phone && !standaloneId && view !== 'usage' ? <section className="border-b border-border/70 px-4 py-4 lg:px-6" aria-labelledby="overview-title">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 id="overview-title" className="text-xl font-semibold tracking-[-0.03em]">
-                {t(viewTitle)}
-              </h1>
-              <Badge variant="secondary" className="font-mono text-[9px]">{connection === 'online' ? t('LIVE') : t('OFFLINE')}</Badge>
-            </div>
+      {!phone && !standaloneId && view !== 'usage' ? (
+        <section className="flex flex-wrap items-center justify-between gap-4 px-4 py-5 lg:px-6" aria-labelledby="overview-title">
+          <div className="min-w-0 sm:flex-1">
+            <h1 id="overview-title" className="text-[22px] leading-7 font-semibold tracking-tight">{t(viewTitle)}</h1>
+            <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <FolderGit2 className="size-4 shrink-0" />
+              <span className="truncate" title={workspace?.root}>{workspaceLabel}</span>
+            </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-5 text-xs">
+          <dl className="flex max-w-full divide-x">
             {view === 'relationships' ? (
               <>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums">{relationshipSummary.roots}</span><span className="text-muted-foreground">{t('Roots')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-sky-600">{relationshipSummary.linked}</span><span className="text-muted-foreground">{t('Linked')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-violet-600">{relationshipSummary.levels}</span><span className="text-muted-foreground">{t('Levels')}</span></div>
+                <BoardMetric label="Roots" value={relationshipSummary.roots} icon={ListTree} />
+                <BoardMetric label="Linked" value={relationshipSummary.linked} icon={Network} />
+                <BoardMetric label="Levels" value={relationshipSummary.levels} icon={Layers} />
               </>
             ) : view === 'sandboxes' ? (
               <>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-emerald-600">{runningWorkspaces}</span><span className="text-muted-foreground">{t('Running workspaces')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums">{idleWorkspaces}</span><span className="text-muted-foreground">{t('Idle workspaces')}</span></div>
+                <BoardMetric label="Running workspaces" value={runningWorkspaces} icon={Activity} tone={tones.active} />
+                <BoardMetric label="Idle workspaces" value={idleWorkspaces} icon={CirclePause} />
               </>
             ) : view === 'timers' ? (
               <>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-emerald-600">{activeTimers.length}</span><span className="text-muted-foreground">{t('Active')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums">{oneTimeTimers}</span><span className="text-muted-foreground">{t('One time')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-violet-600">{recurringTimers}</span><span className="text-muted-foreground">{t('Recurring')}</span></div>
+                <BoardMetric label="Active" value={activeTimers.length} icon={Activity} tone={tones.active} />
+                <BoardMetric label="One time" value={oneTimeTimers} icon={Clock3} />
+                <BoardMetric label="Recurring" value={recurringTimers} icon={Repeat2} />
               </>
             ) : (
               <>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums">{activeSessions}</span><span className="text-muted-foreground">{t('Running')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-violet-600">{waitingHumans}</span><span className="text-muted-foreground">{t('Needs input')}</span></div>
-                <div><span className="mr-1.5 text-lg font-semibold tabular-nums text-rose-600">{failures}</span><span className="text-muted-foreground">{t('Failed')}</span></div>
+                <BoardMetric label="Running" value={activeSessions} icon={Activity} tone={tones.active} />
+                <BoardMetric label="Needs input" value={waitingHumans} icon={Hourglass} tone={tones.waiting} />
+                <BoardMetric label="Failed" value={failures} icon={CircleAlert} tone={tones.failed} />
               </>
             )}
-            <div className="hidden h-7 w-px bg-border sm:block" />
-            <div className="relative hidden sm:block">
-              {view !== 'timers' && searching
-                ? <LoaderCircle className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 animate-spin text-muted-foreground" />
-                : <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />}
-              <Input aria-label={t(searchLabel)} title={t(searchLabel)} value={query} onChange={(event) => setQuery(event.target.value)} className="w-64 pr-3 pl-8 text-xs"
-                placeholder={t(view === 'timers' || view === 'sandboxes' ? searchLabel : 'Search by text, ID or PR…')} />
-            </div>
-          </div>
-        </div>
-      </section> : null}
+          </dl>
+        </section>
+      ) : null}
 
       {phoneBoard && syncWarning && !error && connection === 'online' && (
         <div role="alert" className="flex items-center justify-between gap-2 border-b bg-amber-500/5 px-3 text-sm text-amber-800 dark:text-amber-300">
@@ -4393,7 +4363,7 @@ function Dashboard() {
         </div>
       )}
       {error ? (
-        <div className="px-4 pt-4 lg:px-6">
+        <div className="px-4 pb-4 lg:px-6">
           <Alert variant="destructive">
             <WifiOff />
             <AlertTitle>{connection === 'offline' ? t('Agent Manager not connected') : t('Operation incomplete')}</AlertTitle>
@@ -4403,7 +4373,7 @@ function Dashboard() {
       ) : null}
 
       {searchError && view !== 'usage' ? (
-        <div className="px-4 pt-4 lg:px-6">
+        <div className="px-4 pb-4 lg:px-6">
           <Alert variant="destructive">
             <Search />
             <AlertTitle>{t('Search failed')}</AlertTitle>
@@ -4417,48 +4387,62 @@ function Dashboard() {
           <UsageDashboard key={apiUrl} client={client} refreshKey={usageRefresh} onOpenRequirement={openRequirementDetail} />
         </Suspense>
       ) : !standaloneId ? <>
-      {phone ? (showPhoneProvider || showPhoneRange) && (
-        <div className="flex gap-2 px-3 pb-2 bg-card">
-          {showPhoneProvider && (
-            <NativeSelect aria-label={t('Agent filter')} value={provider} className="min-w-0 flex-1 [&_select]:h-11 [&_select]:text-base"
-              onChange={event => navigation.update({ provider: event.target.value as typeof provider })}>
-              <NativeSelectOption value="all">{t('All Agents')}</NativeSelectOption>
-              <NativeSelectOption value="codex">Codex</NativeSelectOption>
-              <NativeSelectOption value="claude-code">Claude Code</NativeSelectOption>
-              <NativeSelectOption value="native-agent">Native Agent</NativeSelectOption>
-            </NativeSelect>
+      {(!phone || showProvider || showRange) && (
+        <div className={phone ? 'flex gap-2 bg-card px-3 pb-2' : 'flex flex-wrap items-center gap-2 px-4 pb-4 lg:px-6'}>
+          {!phone && (
+            <div className="relative w-full sm:w-72">
+              {view !== 'timers' && searching
+                ? <LoaderCircle className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+                : <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />}
+              <Input type="search" aria-label={t(searchLabel)} title={t(searchLabel)} value={query}
+                onChange={(event) => setQuery(event.target.value)} className="h-9 border-transparent bg-muted pr-3 pl-9 text-[13px] md:text-[13px] dark:bg-muted"
+                placeholder={t(view === 'timers' || view === 'sandboxes' ? searchLabel : 'Search by text, ID or PR…')} />
+            </div>
           )}
-          {showPhoneRange && (
-            <NativeSelect aria-label={view === 'timers' ? t('Timer activity within') : t('Created within')}
-              value={timeRange} className="min-w-0 flex-1 [&_select]:h-11 [&_select]:text-base"
-              onChange={event => navigation.update({ range: event.target.value as TimeRange })}>
-              {timeRangeOptions.map(option => <NativeSelectOption key={option.value} value={option.value}>{t(option.label)}</NativeSelectOption>)}
-            </NativeSelect>
+          {showProvider && (
+            <div className={phone ? 'min-w-0 flex-1' : 'relative max-sm:min-w-0 max-sm:flex-1'}>
+              {!phone && <Bot className="pointer-events-none absolute top-1/2 left-3 hidden size-4 -translate-y-1/2 text-muted-foreground sm:block" />}
+              <NativeSelect aria-label={t('Agent filter')} value={provider} className={filterStyle}
+                onChange={event => {
+                  const value = event.target.value as typeof provider;
+                  if (phone) navigation.update({ provider: value });
+                  else setProvider(value);
+                }}>
+                <NativeSelectOption value="all">{t('All Agents')}</NativeSelectOption>
+                <NativeSelectOption value="codex">Codex</NativeSelectOption>
+                <NativeSelectOption value="claude-code">Claude Code</NativeSelectOption>
+                <NativeSelectOption value="native-agent">Native Agent</NativeSelectOption>
+              </NativeSelect>
+            </div>
+          )}
+          {showRange && (
+            <div className={phone ? 'min-w-0 flex-1' : 'relative max-sm:min-w-0 max-sm:flex-1'}>
+              {!phone && <CalendarDays className="pointer-events-none absolute top-1/2 left-3 hidden size-4 -translate-y-1/2 text-muted-foreground sm:block" />}
+              <NativeSelect aria-label={view === 'timers' ? t('Timer activity within') : t('Created within')}
+                value={timeRange} className={filterStyle}
+                onChange={event => {
+                  const value = event.target.value as TimeRange;
+                  if (phone) navigation.update({ range: value });
+                  else setDesktopRange(value);
+                }}>
+                {timeRangeOptions.map(option => <NativeSelectOption key={option.value} value={option.value}>{t(option.label)}</NativeSelectOption>)}
+              </NativeSelect>
+            </div>
+          )}
+          {!phone && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground max-sm:w-full max-sm:text-[11px] sm:ml-auto">
+              <output className="flex items-center gap-1.5">
+                <span className={`size-1.5 rounded-full bg-current ${connectionTone}`} />{connectionLabel}
+              </output>
+              <span className="tabular-nums [overflow-wrap:anywhere] sm:border-l sm:pl-2">
+                {lastSynced ? t('Last synced {time}', { time: lastSynced.toLocaleTimeString(locale === 'zh-CN' ? 'zh-CN' : 'en-US') }) : apiUrl}
+              </span>
+            </div>
           )}
         </div>
-      ) : (
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-4 py-2.5 lg:px-6">
-        <Button variant="secondary" size="xs" className="max-w-full" title={workspace?.root}><FolderGit2 data-icon="inline-start" /><span className="truncate">{workspaceLabel}</span></Button>
-        <Button variant={provider === 'all' ? 'ghost' : 'secondary'} size="xs" className={provider === 'all' ? 'text-muted-foreground' : ''} onClick={cycleProvider}>{provider === 'all' ? t('All Agents') : providerLabel(provider)}</Button>
-        <div className="flex items-center gap-1.5 text-muted-foreground">
-          <Clock3 className="size-3.5" aria-hidden="true" />
-          <NativeSelect
-            size="sm"
-            value={timeRange}
-            onChange={(event) => setDesktopRange(event.target.value as TimeRange)}
-            aria-label={view === 'timers' ? t('Timer activity within') : t('Created within')}
-            className="[&_select]:text-[10px]"
-          >
-            {timeRangeOptions.map((option) => (
-              <NativeSelectOption key={option.value} value={option.value}>{t(option.label)}</NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-        <span className="ml-auto text-[10px] text-muted-foreground">{lastSynced ? t('Last synced {time}', { time: lastSynced.toLocaleTimeString(locale === 'zh-CN' ? 'zh-CN' : 'en-US') }) : apiUrl}</span>
-      </div>
       )}
 
-      <section className={phone ? 'phone-board' : 'kanban-scroll overflow-x-auto'} aria-label={t(boardLabel)}>
+      <section className={phone ? 'phone-board' : 'kanban-scroll overflow-x-auto px-4 pb-6 lg:px-6'} aria-label={t(boardLabel)}>
         {phone && (view === 'requirements' || view === 'sessions' || view === 'inbox') ? (
           <PhoneRequirements key={apiUrl} previews={previews} items={view === 'sessions' ? filteredSessions : filteredRequirements}
             unread={unread}
@@ -4475,48 +4459,42 @@ function Dashboard() {
               onRetry: id => void runAction(id, () => client.retryRequirement(id), applyRequirementAction).catch(() => undefined),
             } : undefined} />
         ) : view === 'requirements' ? (
-          <div className="grid min-h-[calc(100vh-176px)] min-w-max grid-cols-4 gap-4 p-4 lg:p-5">
+          <div className="board-columns">
             {requirementColumns.map((column) => {
               const items = filteredRequirements.filter((item) => item.status === column.status);
               return (
-                <section key={column.status} className="w-[300px]" aria-labelledby={`requirement-${column.status}`}>
-                  <header className="mb-3 flex items-center gap-2 px-1">
-                    <span className={`size-1.5 rounded-full ${column.tone}`} />
-                    <h2 id={`requirement-${column.status}`} title={column.status === 'waiting_confirmation' ? t('Awaiting confirmation') : undefined} className="text-xs font-semibold">{t(column.title)}</h2>
-                    <span className="font-mono text-[10px] text-muted-foreground">{items.length}</span>
-                  </header>
-                  <div className="space-y-2.5">
-                    {items.map((item) => (
-                      <RequirementCard
-                        key={item.id}
-                        requirement={item}
-                        searchMatch={normalizedQuery ? searchMatchByRequirement.get(item.id) : undefined}
-                        busy={busyId === item.id}
-                        onOpen={() => openRequirementDetail(item.id)}
-                        onStart={() => openRequirementDetail(item.id)}
-                        onDelete={() => void runAction(
-                          item.id,
-                          () => client.deleteRequirement(item.id),
-                          () => {
-                            removeRequirementState([item.id]);
-                            setSearchRevision((value) => value + 1);
-                          },
-                        ).catch(() => undefined)}
-                        onConfirm={() => void runAction(
-                          item.id,
-                          () => client.confirmRequirement(item.id),
-                          (requirement) => setRequirements((current) => applyRequirementScopedUpdate(
-                            current,
-                            requirement.id,
-                            removedRequirementIdsRef.current,
-                            (acceptedCurrent) => upsertRequirement(acceptedCurrent, requirement),
-                          )),
-                        ).catch(() => undefined)}
-                      />
-                    ))}
-                    {items.length === 0 ? <div className="grid min-h-24 place-items-center rounded-xl border border-dashed border-border text-[10px] text-muted-foreground">{loading ? t('Loading…') : t('No requirements')}</div> : null}
-                  </div>
-                </section>
+                <BoardColumn key={column.status} id={`requirement-${column.status}`} column={column} count={items.length}
+                  hint={column.status === 'waiting_confirmation' ? requirementLabel.waiting_confirmation : undefined}
+                  empty={loading ? 'Loading…' : 'No requirements'}>
+                  {items.map((item) => (
+                    <RequirementCard
+                      key={item.id}
+                      requirement={item}
+                      searchMatch={normalizedQuery ? searchMatchByRequirement.get(item.id) : undefined}
+                      busy={busyId === item.id}
+                      onOpen={() => openRequirementDetail(item.id)}
+                      onStart={() => openRequirementDetail(item.id)}
+                      onDelete={() => void runAction(
+                        item.id,
+                        () => client.deleteRequirement(item.id),
+                        () => {
+                          removeRequirementState([item.id]);
+                          setSearchRevision((value) => value + 1);
+                        },
+                      ).catch(() => undefined)}
+                      onConfirm={() => void runAction(
+                        item.id,
+                        () => client.confirmRequirement(item.id),
+                        (requirement) => setRequirements((current) => applyRequirementScopedUpdate(
+                          current,
+                          requirement.id,
+                          removedRequirementIdsRef.current,
+                          (acceptedCurrent) => upsertRequirement(acceptedCurrent, requirement),
+                        )),
+                      ).catch(() => undefined)}
+                    />
+                  ))}
+                </BoardColumn>
               );
             })}
           </div>
@@ -4529,43 +4507,32 @@ function Dashboard() {
             onOpen={(requirementId) => openRequirementDetail(requirementId, 'relationships')}
           />
         ) : view === 'pull_requests' ? (
-          <div className="grid min-h-[calc(100vh-176px)] min-w-max grid-cols-4 gap-4 p-4 lg:p-5">
+          <div className="board-columns">
             {pullRequestColumns.map((column) => {
               const items = filteredPullRequests.filter((item) => item.status === column.status);
               return (
-                <section key={column.status} className="w-[320px]" aria-labelledby={`pull-request-${column.status}`}>
-                  <header className="mb-3 flex items-center gap-2 px-1">
-                    <span className={`size-1.5 rounded-full ${column.tone}`} />
-                    <h2 id={`pull-request-${column.status}`} className="text-xs font-semibold">{t(column.title)}</h2>
-                    <span className="font-mono text-[10px] text-muted-foreground">{items.length}</span>
-                  </header>
-                  <div className="space-y-2.5">
-                    {items.map((pullRequest) => (
-                      <PullRequestCard
-                        key={pullRequest.id}
-                        client={client}
-                        pullRequest={pullRequest}
-                        requirement={requirements.find((requirement) => requirement.id === pullRequest.requirementId)}
-                        activeReview={reviewRequests.find((review) => review.pullRequestId === pullRequest.id && review.status === 'running')}
-                        busy={busyPullRequestId === pullRequest.id}
-                        modelCatalog={modelCatalog}
-                        onReview={(reviewer) => requestReview(pullRequest.id, reviewer)}
-                      />
-                    ))}
-                    {items.length === 0 ? (
-                      <div className="grid min-h-24 place-items-center rounded-xl border border-dashed border-border text-[10px] text-muted-foreground">
-                        {loading ? t('Loading…') : t('No Pull Requests')}
-                      </div>
-                    ) : null}
-                  </div>
-                </section>
+                <BoardColumn key={column.status} id={`pull-request-${column.status}`} column={column} count={items.length}
+                  empty={loading ? 'Loading…' : 'No Pull Requests'}>
+                  {items.map((pullRequest) => (
+                    <PullRequestCard
+                      key={pullRequest.id}
+                      client={client}
+                      pullRequest={pullRequest}
+                      requirement={requirements.find((requirement) => requirement.id === pullRequest.requirementId)}
+                      activeReview={reviewRequests.find((review) => review.pullRequestId === pullRequest.id && review.status === 'running')}
+                      busy={busyPullRequestId === pullRequest.id}
+                      modelCatalog={modelCatalog}
+                      onReview={(reviewer) => requestReview(pullRequest.id, reviewer)}
+                    />
+                  ))}
+                </BoardColumn>
               );
             })}
           </div>
         ) : view === 'sandboxes' ? (
-          <div className="w-full p-4 lg:p-5">
+          <div className="w-full">
             <Dialog open={createPathOpen} onOpenChange={(open) => { setCreatePathOpen(open); if (open) setCreatePathError(null); }}>
-              <DialogTrigger render={<Button className="mb-4" disabled={connection !== 'online'} />}>
+              <DialogTrigger render={<Button variant="outline" className="mb-4" disabled={connection !== 'online'} />}>
                 <Plus data-icon="inline-start" />{t('Create workspace')}
               </DialogTrigger>
               <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
@@ -4745,109 +4712,80 @@ function Dashboard() {
                 </> : null}
               </DialogContent>
             </Dialog>
-            <div className="grid min-h-[calc(100vh-176px)] min-w-max grid-cols-2 gap-3">
+            <div className="board-columns">
               {workspaceColumns.map((column) => {
                 const items = filteredSandboxes.filter((sandbox) =>
                   ((workspaceRequirements.get(sandbox.id)?.doing ?? 0) > 0 ? 'running' : 'idle') === column.state);
                 return (
-                  <section key={column.state} className="w-[266px]" aria-labelledby={`workspace-${column.state}`}>
-                    <header className="mb-3 flex items-center gap-2 px-1">
-                      <span className={`size-1.5 rounded-full ${column.tone}`} />
-                      <h2 id={`workspace-${column.state}`} className="text-xs font-semibold">{t(column.title)}</h2>
-                      <span className="font-mono text-[10px] text-muted-foreground">{items.length}</span>
-                    </header>
-                    <div className="space-y-2.5">
-                      {items.map((sandbox) => {
-                        const summary = workspaceRequirements.get(sandbox.id);
-                        const sandboxStatus: TranslationKey = sandbox.status === 'running' ? 'Running' : sandbox.status === 'paused' ? 'Paused'
-                          : sandbox.status === 'terminated' ? 'Terminated' : sandbox.status === 'unreachable' ? 'Unreachable' : 'Unknown';
-                        return (
-                          <button key={sandbox.id} type="button" onClick={() => { setSelectedWorkspaceId(sandbox.id); setWorkspaceDialogMode('details'); setWorkspaceDialogError(null); }}
-                            className="group block w-full min-w-0 rounded-xl border border-border/80 bg-card p-3.5 text-left shadow-[0_1px_2px_oklch(0.18_0.02_255/0.05)] transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className={`size-2 shrink-0 rounded-full ${column.tone}`} />
-                              <span className="min-w-0 truncate text-xs font-semibold group-hover:underline" title={sandbox.id === 'local' ? t('Default workspace') : sandbox.name}>
-                                {sandbox.id === 'local' ? t('Default workspace') : sandbox.name}
-                              </span>
+                  <BoardColumn key={column.state} id={`workspace-${column.state}`} column={column} count={items.length}
+                    empty={loading ? 'Loading…' : 'No workspaces'}>
+                    {items.map((sandbox) => {
+                      const summary = workspaceRequirements.get(sandbox.id);
+                      const sandboxStatus: TranslationKey = sandbox.status === 'running' ? 'Running' : sandbox.status === 'paused' ? 'Paused'
+                        : sandbox.status === 'terminated' ? 'Terminated' : sandbox.status === 'unreachable' ? 'Unreachable' : 'Unknown';
+                      return (
+                        <button key={sandbox.id} type="button" onClick={() => { setSelectedWorkspaceId(sandbox.id); setWorkspaceDialogMode('details'); setWorkspaceDialogError(null); }}
+                          className="board-card group block w-full text-left">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className={`size-2 shrink-0 rounded-full bg-current ${column.tone}`} />
+                            <span className="min-w-0 truncate text-sm font-semibold group-hover:underline" title={sandbox.id === 'local' ? t('Default workspace') : sandbox.name}>
+                              {sandbox.id === 'local' ? t('Default workspace') : sandbox.name}
                             </span>
-                            {sandbox.id !== 'local' ? <span className="mt-1.5 block text-[10px] text-muted-foreground">
-                              {t(sandbox.kind === 'e2b' ? 'E2B sandbox' : 'Local workspace')}
-                              {sandbox.kind === 'e2b' ? ` · ${t(sandboxStatus)}` : null}
-                            </span> : null}
-                            <span className="mt-2 block truncate font-mono text-[10px] text-muted-foreground" title={sandbox.cwd ?? t('Sandbox default directory')}>{sandbox.cwd ?? t('Sandbox default directory')}</span>
-                            <span className="mt-2 block text-[10px] text-muted-foreground">{summary?.total ?? 0} {t('Requirements')}</span>
-                          </button>
-                        );
-                      })}
-                      {items.length === 0 ? (
-                        <div className="grid min-h-24 place-items-center rounded-xl border border-dashed border-border text-[10px] text-muted-foreground">
-                          {loading ? t('Loading…') : t('No workspaces')}
-                        </div>
-                      ) : null}
-                    </div>
-                  </section>
+                          </span>
+                          {sandbox.id !== 'local' ? <span className="mt-1.5 block text-xs text-muted-foreground">
+                            {t(sandbox.kind === 'e2b' ? 'E2B sandbox' : 'Local workspace')}
+                            {sandbox.kind === 'e2b' ? ` · ${t(sandboxStatus)}` : null}
+                          </span> : null}
+                          <span className="mt-2 block truncate font-mono text-xs text-muted-foreground" title={sandbox.cwd ?? t('Sandbox default directory')}>{sandbox.cwd ?? t('Sandbox default directory')}</span>
+                          <span className="mt-2 block text-xs text-muted-foreground">{summary?.total ?? 0} {t('Requirements')}</span>
+                        </button>
+                      );
+                    })}
+                  </BoardColumn>
                 );
               })}
             </div>
           </div>
         ) : view === 'timers' ? (
-          <div className="grid min-h-[calc(100vh-176px)] min-w-max grid-cols-3 gap-3 p-4 lg:p-5">
+          <div className="board-columns">
             {agentTimerColumns.map((column) => {
               const items = filteredAgentTimers.filter((item) => item.status === column.status);
               return (
-                <section key={column.status} className="w-[266px]" aria-labelledby={`timer-${column.status}`}>
-                  <header className="mb-3 flex items-center gap-2 px-1">
-                    <span className={`size-1.5 rounded-full ${column.tone}`} />
-                    <h2 id={`timer-${column.status}`} className="text-xs font-semibold">{t(column.title)}</h2>
-                    <span className="font-mono text-[10px] text-muted-foreground">{items.length}</span>
-                  </header>
-                  <div className="space-y-2.5">
-                    {items.map((timer) => (
-                      <AgentTimerCard
-                        key={timer.id}
-                        timer={timer}
-                        requirement={requirementsById.get(timer.requirementId)}
-                        onOpenRequirement={() => openRequirementDetail(timer.requirementId, 'timers')}
-                      />
-                    ))}
-                    {items.length === 0 ? (
-                      <div className="grid min-h-24 place-items-center rounded-xl border border-dashed border-border text-[10px] text-muted-foreground">
-                        {loading ? t('Loading…') : t('No timers')}
-                      </div>
-                    ) : null}
-                  </div>
-                </section>
+                <BoardColumn key={column.status} id={`timer-${column.status}`} column={column} count={items.length}
+                  empty={loading ? 'Loading…' : 'No timers'}>
+                  {items.map((timer) => (
+                    <AgentTimerCard
+                      key={timer.id}
+                      timer={timer}
+                      requirement={requirementsById.get(timer.requirementId)}
+                      onOpenRequirement={() => openRequirementDetail(timer.requirementId, 'timers')}
+                    />
+                  ))}
+                </BoardColumn>
               );
             })}
           </div>
         ) : (
-          <div className="grid min-h-[calc(100vh-176px)] min-w-max grid-cols-5 gap-3 p-4 lg:p-5">
+          <div className="board-columns [--column-width:14rem]">
             {sessionColumns.map((column) => {
               const items = filteredSessions.filter((item) => item.session.state === column.state);
               return (
-                <section key={column.state} className="w-[266px]" aria-labelledby={`session-${column.state}`}>
-                  <header className="mb-3 flex items-center gap-2 px-1">
-                    <span className={`size-1.5 rounded-full ${column.tone}`} />
-                    <h2 id={`session-${column.state}`} className="text-xs font-semibold">{t(column.title)}</h2>
-                    <span className="font-mono text-[10px] text-muted-foreground">{items.length}</span>
-                  </header>
-                  <div className="space-y-2.5">
-                    {items.map((item) => (
-                      <SessionCard
-                        key={item.session.id}
-                        requirement={item}
-                        busy={busyId === item.id}
-                        onOpen={() => openRequirementDetail(item.id, 'sessions')}
-                        onRetry={() => void runAction(
-                          item.id,
-                          () => client.retryRequirement(item.id),
-                          applyRequirementAction,
-                        ).catch(() => undefined)}
-                      />
-                    ))}
-                    {items.length === 0 ? <div className="grid min-h-24 place-items-center rounded-xl border border-dashed border-border text-[10px] text-muted-foreground">{t('No Sessions')}</div> : null}
-                  </div>
-                </section>
+                <BoardColumn key={column.state} id={`session-${column.state}`} column={column} count={items.length}
+                  empty={loading ? 'Loading…' : 'No Sessions'}>
+                  {items.map((item) => (
+                    <SessionCard
+                      key={item.session.id}
+                      requirement={item}
+                      busy={busyId === item.id}
+                      onOpen={() => openRequirementDetail(item.id, 'sessions')}
+                      onRetry={() => void runAction(
+                        item.id,
+                        () => client.retryRequirement(item.id),
+                        applyRequirementAction,
+                      ).catch(() => undefined)}
+                    />
+                  ))}
+                </BoardColumn>
               );
             })}
           </div>
@@ -4970,12 +4908,6 @@ function Dashboard() {
         onCancelAgentTimer={cancelAgentTimer}
         onLoadTrace={loadRequirementAgentTrace}
       />
-
-      {!phone && !standaloneId && view !== 'usage' ? <div className="fixed right-4 bottom-4 hidden items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] text-muted-foreground shadow-lg backdrop-blur sm:flex">
-        <Terminal className="size-3.5" />
-        <span>{connection === 'online' ? t('Agent Manager online') : connection === 'reconnecting' ? t('Reconnecting') : t('Agent Manager offline')}</span>
-        <span className={`size-1.5 rounded-full ${connection === 'online' ? 'bg-emerald-500' : connection === 'reconnecting' ? 'bg-amber-500' : 'bg-rose-500'}`} />
-      </div> : null}
     </main>
   );
 }

@@ -10,7 +10,7 @@ import {
   UserRound,
 } from 'lucide-react';
 
-import { Badge } from '@/components/ui/badge';
+import { requirementLabel, requirementTone, StatusLabel } from '@/components/board';
 import { Button } from '@/components/ui/button';
 import {
   Empty,
@@ -19,26 +19,9 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty';
-import type { RequirementDto, RequirementStatus } from '@/lib/agent-manager-client';
+import type { RequirementDto } from '@/lib/agent-manager-client';
 import { buildRequirementForest, type RequirementTreeNode } from '@/lib/requirement-tree';
 import { useI18n } from '@/lib/i18n';
-import type { TranslationKey } from '@/locales/zh-CN';
-
-const statusLabel: Record<RequirementStatus, TranslationKey> = {
-  todo: 'TODO',
-  doing: 'DOING',
-  waiting_confirmation: 'Awaiting confirmation',
-  done: 'DONE',
-  cancelled: 'Cancelled',
-};
-
-const statusTone: Record<RequirementStatus, string> = {
-  todo: 'bg-sky-500',
-  doing: 'bg-amber-500',
-  waiting_confirmation: 'bg-violet-500',
-  done: 'bg-emerald-600',
-  cancelled: 'bg-slate-400',
-};
 
 function compactId(id: string): string {
   return id.replace(/^req_/, '').slice(0, 7).toUpperCase();
@@ -64,31 +47,26 @@ function RequirementTreeCard({
   }).format(new Date(requirement.updatedAt));
 
   return (
-    <article className="group relative w-64 shrink-0 rounded-xl border border-border/80 bg-card shadow-[0_2px_10px_oklch(0.18_0.02_255/0.06)] transition hover:border-foreground/25 hover:shadow-[0_10px_30px_oklch(0.18_0.02_255/0.1)]">
+    <article className="board-card group relative w-72 shrink-0 p-0">
       <button
         type="button"
-        className="block w-full rounded-xl p-3.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="block w-full rounded-[10px] p-3 text-left"
         onClick={() => onOpen(requirement.id)}
         aria-label={t('Open {name}', { name: requirement.title })}
       >
-        <span className="flex items-center justify-between gap-3">
-          <span className="flex min-w-0 items-center gap-2">
-            <span className={`size-2 shrink-0 rounded-full ${statusTone[requirement.status]}`} />
-            <span className="font-mono text-[9px] font-semibold text-muted-foreground">REQ-{compactId(requirement.id)}</span>
-          </span>
-          <span className="text-[9px] text-muted-foreground">{updatedAt}</span>
+        <span className="board-meta">
+          <span className="board-id">REQ-{compactId(requirement.id)}</span>
+          <StatusLabel tone={requirementTone[requirement.status]}>
+            {t(requirementLabel[requirement.status])}
+          </StatusLabel>
         </span>
-        <span className="mt-2.5 line-clamp-2 block text-[13px] leading-5 font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] group-hover:underline">
-          {requirement.title}
-        </span>
-        <span className="mt-3 flex items-center justify-between gap-2 border-t border-border/65 pt-2.5">
-          <span className="flex min-w-0 items-center gap-1.5 text-[9px] text-muted-foreground">
-            {requirement.createdBy === 'rd_agent' ? <Bot className="size-3" /> : <UserRound className="size-3" />}
-            <span className="truncate">{t(requirement.createdBy === 'rd_agent' ? 'Agent-created' : 'Human-created')}</span>
+        <span className="board-title mt-2 group-hover:underline">{requirement.title}</span>
+        <span className="board-meta mt-3 border-t pt-2">
+          <span className="flex items-center gap-1.5">
+            {requirement.createdBy === 'rd_agent' ? <Bot className="size-4" /> : <UserRound className="size-4" />}
+            {t(requirement.createdBy === 'rd_agent' ? 'Agent-created' : 'Human-created')}
           </span>
-          <Badge variant="outline" className="h-4 rounded px-1.5 text-[8px]">
-            {t(statusLabel[requirement.status])}
-          </Badge>
+          <time dateTime={requirement.updatedAt}>{updatedAt}</time>
         </span>
       </button>
 
@@ -97,7 +75,7 @@ function RequirementTreeCard({
           type="button"
           variant="outline"
           size="icon-xs"
-          className="absolute top-1/2 -right-3 z-10 -translate-y-1/2 rounded-full bg-background shadow-sm"
+          className="absolute top-1/2 -right-3 z-10 -translate-y-1/2 rounded-full bg-card"
           onClick={() => onToggle(requirement.id)}
           aria-expanded={!collapsed}
           aria-label={t(collapsed ? 'Expand child requirements' : 'Collapse child requirements')}
@@ -126,6 +104,8 @@ function RequirementTreeBranch({
     <li className="requirement-tree-branch" role="treeitem" aria-expanded={node.children.length ? !collapsed : undefined}>
       <RequirementTreeCard node={node} collapsed={collapsed} onOpen={onOpen} onToggle={onToggle} />
       {node.children.length > 0 && !collapsed ? (
+        // Nested treeitems need a group, and their li elements need a list parent.
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role
         <ul className="requirement-tree-children" role="group">
           {node.children.map((child) => (
             <RequirementTreeBranch
@@ -161,15 +141,15 @@ export function RequirementTreeView({
     () => buildRequirementForest(requirements, visibleRequirementIds),
     [requirements, visibleRequirementIds],
   );
-  const parentIds = useMemo(() => {
+  const collapseAll = () => {
     const ids = new Set<string>();
     const visit = (node: RequirementTreeNode<RequirementDto>) => {
       if (node.children.length) ids.add(node.requirement.id);
       for (const child of node.children) visit(child);
     };
     for (const root of forest) visit(root);
-    return ids;
-  }, [forest]);
+    setCollapsedIds(ids);
+  };
 
   const toggle = (id: string) => {
     setCollapsedIds((current) => {
@@ -195,9 +175,9 @@ export function RequirementTreeView({
   }
 
   return (
-    <div className="min-w-max p-4 lg:p-5">
+    <div className="min-w-max px-1 pb-4">
       <div className="mb-4 flex items-center justify-end gap-1.5">
-        <Button variant="ghost" size="xs" onClick={() => setCollapsedIds(new Set(parentIds))}>
+        <Button variant="ghost" size="xs" onClick={collapseAll}>
           <ChevronsDownUp data-icon="inline-start" />{t('Collapse all')}
         </Button>
         <Button variant="ghost" size="xs" onClick={() => setCollapsedIds(new Set())}>

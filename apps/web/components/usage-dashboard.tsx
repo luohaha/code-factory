@@ -73,7 +73,7 @@ function QuotaCard({ quota }: { quota: ProviderQuotaDto }) {
   });
   const percentage = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 1 }) + '%';
   return (
-    <article className="min-w-0 rounded-xl border bg-card p-4 tabular-nums sm:px-5">
+    <article className="min-w-0 rounded-2xl border bg-card p-4 tabular-nums sm:px-5">
       <div className="flex flex-wrap items-center gap-2">
         <span className={cn('grid size-7 place-items-center rounded-lg', isCodex
           ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400' : 'bg-orange-500/10 text-orange-600 dark:text-orange-400')}>
@@ -81,7 +81,7 @@ function QuotaCard({ quota }: { quota: ProviderQuotaDto }) {
         </span>
         <h3 className="text-sm font-semibold">{agents[quota.provider]}</h3>
         {quota.status === 'stale' && <Badge variant="secondary">{t('Last known usage')}</Badge>}
-        {quota.refreshedAt && <span className="ml-auto text-[11px] text-muted-foreground">{t('Updated {time}', { time: time(quota.refreshedAt) })}</span>}
+        {quota.refreshedAt && <span className="ml-auto text-xs text-muted-foreground">{t('Updated {time}', { time: time(quota.refreshedAt) })}</span>}
       </div>
       {!quota.windows.length && (
         <p className="mt-4 text-xs text-muted-foreground">{t('Quota unavailable. Check CLI sign-in, subscription and CLI version.')}</p>
@@ -97,7 +97,7 @@ function QuotaCard({ quota }: { quota: ProviderQuotaDto }) {
         return (
           <div key={minutes} className={cn('mt-3 text-xs', index > 0 && 'border-t pt-3')}>
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-              <strong className={index === 0 ? 'text-3xl font-semibold tracking-tight' : 'text-sm font-semibold'}>
+              <strong className={index === 0 ? 'text-[36px] leading-10 font-semibold tracking-tight' : 'text-base font-semibold'}>
                 {expired ? '—' : percentage(usedPercent)}
               </strong>
               <span className="text-muted-foreground">{t('{limit} used', { limit: label })}</span>
@@ -105,11 +105,12 @@ function QuotaCard({ quota }: { quota: ProviderQuotaDto }) {
             </div>
             {!expired && (
               <Progress value={usedPercent} aria-label={label} className={cn(
-                'my-2 [&_[data-slot=progress-track]]:h-1.5',
+                'my-2 [&_[data-slot=progress-track]]:rounded-sm',
+                index === 0 ? '[&_[data-slot=progress-track]]:h-3' : '[&_[data-slot=progress-track]]:h-1.5',
                 isCodex ? '[&_[data-slot=progress-indicator]]:bg-blue-500' : '[&_[data-slot=progress-indicator]]:bg-orange-500',
               )} />
             )}
-            <div className="flex flex-wrap justify-between gap-1 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap justify-between gap-1 text-xs text-muted-foreground">
               <span>{expired ? t('Window ended. Refresh to check the new limit.')
                 : resetsAt ? t('Resets {time}', { time: time(resetsAt) }) : t('Reset time unavailable')}</span>
               {countdown && <span>{countdown}</span>}
@@ -174,7 +175,7 @@ function DailyTokens({ stats }: { stats: UsageStatisticsDto }) {
           <Bar dataKey="output" stackId="tokens" fill="var(--color-output)" maxBarSize={52} radius={[3, 3, 0, 0]} isAnimationActive={false} />
         </BarChart>
       </ChartContainer>
-      <p className="mt-2 text-[11px] text-muted-foreground">{t('Grouped by run start date in {timeZone}.', { timeZone: stats.timeZone })}</p>
+      <p className="mt-2 text-xs text-muted-foreground">{t('Grouped by run start date in {timeZone}.', { timeZone: stats.timeZone })}</p>
     </section>
   );
 }
@@ -197,8 +198,8 @@ function Ranking({ stats, onOpenRequirement, dimension, setDimension }: {
           </Button>
         ))}
       </fieldset>
-      <table className="w-full table-fixed text-right text-xs tabular-nums">
-        <thead className="bg-muted/60 text-muted-foreground">
+      <table className="w-full table-fixed text-right text-xs tabular-nums sm:text-sm">
+        <thead className="bg-muted/60 text-xs text-muted-foreground">
           <tr className="[&_th]:px-1.5 [&_th]:py-2 [&_th]:font-medium sm:[&_th]:px-3">
             <th className="rounded-l-lg text-left">{dimension === 'requirements' ? t('Requirement') : dimension === 'roles' ? t('Role') : t('Model')}</th>
             <th className="hidden w-[16%] sm:table-cell">{t('Input')}</th>
@@ -219,7 +220,7 @@ function Ranking({ stats, onOpenRequirement, dimension, setDimension }: {
                   {dimension === 'requirements' && row.label
                     ? <button type="button" onClick={() => onOpenRequirement(row.key)} className="cursor-pointer text-left font-medium hover:underline">{label}</button>
                     : <span className="font-medium">{label}</span>}
-                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                  <div className="mt-0.5 text-xs text-muted-foreground">
                     {row.provider && agents[row.provider] + ' · '}{t('{count} Runs', { count: row.runs })}
                   </div>
                 </td>
@@ -268,14 +269,14 @@ function Statistics({ client, days, provider, refreshKey, onOpenRequirement }: {
             {total.runs ? t('These runs have no reported token counts.') : t('No Codex or Claude Code runs in this period.')}
           </div>
         ) : <>
-          <div className="grid grid-cols-2 gap-y-4 rounded-xl border bg-card py-4 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {[
               [t('Total tokens'), total.input + total.output], [t('Input including cache'), total.input],
               [t('Output'), total.output], [t('Cached input reads'), total.cached],
             ].map(([label, value]) => (
-              <div key={label} className="min-w-0 px-3 even:border-l sm:px-5 sm:not-first:border-l">
+              <div key={label} className="min-w-0 rounded-xl border bg-card p-3 sm:p-4">
                 <div className="text-xs text-muted-foreground">{label}</div>
-                <div className="mt-1 text-lg font-semibold tracking-tight wrap-anywhere tabular-nums md:text-xl">
+                <div className="mt-2 text-lg font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-2xl">
                   {value?.toLocaleString(locale) ?? '—'}
                 </div>
               </div>
@@ -298,11 +299,11 @@ export default function UsageDashboard({ client, refreshKey, onOpenRequirement }
   const load = useCallback((refresh: boolean) => client.usageQuotas(refresh), [client]);
   const { data, loading, failed, reload } = useUsageData(load, 65_000, refreshKey);
   return (
-    <div className="mx-auto max-w-6xl space-y-7 px-4 pt-5 pb-16 lg:px-6">
+    <div className="mx-auto max-w-6xl space-y-6 px-4 pt-5 pb-16 lg:px-6">
       <section aria-labelledby="usage-quotas">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h1 id="usage-quotas" className="text-lg font-semibold tracking-tight">{t('Subscription usage')}</h1>
-          <Button size="sm" variant="outline" disabled={loading} onClick={reload}>
+          <Button size="sm" variant="ghost" disabled={loading} onClick={reload}>
             <RefreshCw className={loading ? 'animate-spin' : ''} data-icon="inline-start" />{t('Refresh quotas')}
           </Button>
         </div>

@@ -13,9 +13,9 @@ At the time, E2B 2.62.0 still declared `glob: ^13.0.6`, so upgrading the SDK alo
 
 The initial remediation kept E2B at 2.61.0 and applied a single scoped override, `e2b → glob: 14.0.3`, with minimatch 11.0.3 and path-scurry 3.0.0. Overriding minimatch alone under glob 13 would break APIs used by the older glob implementation.
 
-The scoped override now uses glob 14.0.6 to address [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), which affects glob 13.0.5 through 14.0.5. The source lockfile resolves minimatch 11.0.10. Consumers resolve glob's transitive dependencies through npm, so the installed-package check accepts compatible minimatch 11 releases from 11.0.10 onward.
+Later overrides used glob 14.0.6 for [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c) and tar 8.0.5 for [GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm).
 
-The E2B subtree also overrides tar to 8.0.5 for [GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm). The published E2B 2.61.0 manifest expects tar 7. For template uploads, the SDK awaits `create()` with a destination file, which tar 8 supports on Node.js 22 and later. The installed-package check uses the SDK's archive creation options and verifies the resulting file list.
+The [installed-package audit for PR #228](https://github.com/luohaha/code-factory/actions/runs/53088081276/job/164393031852) flagged both versions. Agent Manager now pins glob 15.0.21 and tar 8.2.4. The source lockfile resolves minimatch 11.0.33 and path-scurry 4.1.8. Consumers resolve glob's transitive dependencies through npm, so the installed-package check accepts minimatch versions matching glob's `^11.0.33` range.
 
 ## Delivering the fix through npm
 
@@ -29,7 +29,7 @@ When updating E2B, review its dependency list against the application pins. The 
 
 ## Compatibility and regression checks
 
-The [glob 14 changelog](https://github.com/isaacs/node-glob/blob/main/changelog.md) and [minimatch 11 changelog](https://github.com/isaacs/minimatch/blob/main/changelog.md) describe changes to matcher internals and some Bash/Windows/ignore edge cases. glob 14 also moves to path-scurry 3. All three support the application's Node >=22.19.0 baseline. E2B uses the public async `glob()` API with Path objects, dotfiles, a cwd, and custom ignore callbacks for local template file discovery/hashing. It does not use the removed minimatch APIs directly.
+The published E2B 2.61.0 manifest expects glob 13 and tar 7. For local template discovery and hashing, E2B uses the public async `glob()` API with Path objects, dotfiles, a cwd, and custom ignore callbacks. For template uploads, it awaits tar's `create()` with a destination file. The regression checks exercise both APIs with glob 15 and tar 8 on the application's minimum Node.js version, 22.19.0.
 
 Native E2B commands, files, lifecycle operations and cancellation use Sandbox SDK APIs, not local template globbing. This change preserves their SDK version and application implementation. The normal suite exercises these paths with deterministic fake SDK clients; no paid remote sandbox or live provider credentials are needed for this dependency change.
 
