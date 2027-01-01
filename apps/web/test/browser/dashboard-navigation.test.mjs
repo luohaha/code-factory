@@ -583,7 +583,7 @@ const removedCopy = {
 };
 
 for (const locale of ['en', 'zh-CN']) {
-  for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 568 }, { width: 768, height: 1024 }, { width: 1280, height: 900 }]) {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 568 }, { width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 1280, height: 900 }]) {
     void test(`dashboard navigation and tools remain clickable (${locale}, ${viewport.width}px)`, async (t) => {
       const mobile = viewport.width < 768;
       const context = await browser.newContext({ locale, viewport, isMobile: mobile, hasTouch: mobile });
@@ -622,6 +622,11 @@ for (const locale of ['en', 'zh-CN']) {
         await page.getByRole('heading', { name: chinese ? '待确认' : 'To confirm', exact: true }).waitFor();
         assert.equal(await inbox.count(), 0);
         assert.equal(await page.getByLabel(chinese ? '创建时间范围' : 'Created within').inputValue(), '7d');
+        const agent = page.getByRole('combobox', { name: chinese ? '筛选 Agent' : 'Agent filter' });
+        await agent.selectOption('native-agent');
+        assert.equal(await page.getByRole('heading', { name: data.requirement.title }).count(), 0);
+        await agent.selectOption('codex');
+        await page.getByRole('heading', { name: data.requirement.title }).waitFor();
         assert.equal(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('code-factory.phone-inbox'))), false);
       }
       assert.equal(await navigation.evaluate((nav) => nav.scrollWidth <= nav.clientWidth), true);
@@ -640,6 +645,16 @@ for (const locale of ['en', 'zh-CN']) {
         assert.equal(await page.getByText(removedCopy[englishButton][chinese ? 1 : 0]).count(), 0, englishButton);
         if (mobile) {
           assert.equal(await page.locator('.phone-board').evaluate(el => el.scrollWidth <= el.clientWidth), true, englishButton);
+        } else {
+          const agent = page.getByRole('combobox', { name: chinese ? '筛选 Agent' : 'Agent filter' });
+          if (['PRs', 'Workspaces'].includes(englishButton)) {
+            assert.equal(await agent.count(), 0);
+          } else {
+            assert.equal(await agent.inputValue(), 'codex');
+          }
+          if (englishButton !== 'Tree' && viewport.width >= (englishButton === 'Sessions' ? 1280 : 1024)) {
+            assert.equal(await page.locator('.kanban-scroll').evaluate(board => board.scrollWidth <= board.clientWidth), true, englishButton);
+          }
         }
       }
 

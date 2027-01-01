@@ -129,6 +129,89 @@ body {
   background: oklch(0.76 0.09 190 / 0.35);
 }
 
+/* Keep the dashboard palette local to the boards, including the phone list. */
+.dashboard {
+  --background: #fff;
+  --foreground: #171a21;
+  --card: #fff;
+  --card-foreground: var(--foreground);
+  --primary: #1953c8;
+  --primary-foreground: #fff;
+  --secondary: #eef1f6;
+  --secondary-foreground: var(--foreground);
+  --muted: #f2f4f7;
+  --muted-foreground: #606978;
+  --border: #e3e6ec;
+  --destructive: #b61e39;
+  --input: #dce0e7;
+  --ring: #2965d8;
+  --column: #f6f7f9;
+}
+
+.dark .dashboard {
+  --background: #11141a;
+  --foreground: #f0f2f5;
+  --card: #20252e;
+  --primary: #9ec2ff;
+  --primary-foreground: #102349;
+  --secondary: #2d3543;
+  --muted: #292f39;
+  --muted-foreground: #acb5c4;
+  --border: #333b48;
+  --destructive: #ff9eaa;
+  --input: #424c5e;
+  --ring: #9ec2ff;
+  --column: #191d25;
+}
+
+.dashboard .lucide {
+  stroke-width: 1.75;
+}
+
+.dashboard :is(button, a, select):not(:disabled) {
+  cursor: pointer;
+}
+
+.dashboard :is(button, a, select, input):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@layer components {
+  .board-columns {
+    @apply flex items-start gap-3;
+  }
+
+  .board-column {
+    @apply flex min-w-0 flex-col gap-2 rounded-xl bg-(--column) p-2;
+    flex: 1 0 var(--column-width, 14.5rem);
+  }
+
+  /* Keep a readable card width when only one or two columns fit. */
+  @media (width < 48rem) {
+    .board-column {
+      flex-basis: 17rem;
+    }
+  }
+
+  .board-card {
+    @apply min-w-0 rounded-[10px] border bg-card p-3 transition-colors hover:border-foreground/25;
+    overflow-wrap: anywhere;
+  }
+
+  .board-title {
+    @apply line-clamp-2 text-[15px] leading-5 font-semibold tracking-[-0.01em];
+  }
+
+  .board-meta {
+    @apply flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground;
+  }
+
+  .board-id {
+    @apply font-mono text-[11px] leading-4 text-muted-foreground;
+  }
+}
+
 .kanban-scroll {
   scrollbar-color: color-mix(in oklch, var(--muted-foreground) 32%, transparent) transparent;
   scrollbar-width: thin;
@@ -158,14 +241,19 @@ body {
 [data-phone-board] header:has(input:focus) .phone-nav {
   display: none;
 }
+.phone-board > :is(.board-columns, .min-w-max, .w-full) {
+  padding: 12px;
+}
 .phone-board .min-w-max {
   min-width: 0;
 }
-.phone-board .grid.min-w-max {
-  grid-template-columns: minmax(0, 1fr);
-  min-height: 0;
+.phone-board .board-columns {
+  flex-direction: column;
 }
-.phone-board .grid.min-w-max > section,
+.phone-board .board-column {
+  flex: none;
+  width: 100%;
+}
 .phone-board .requirement-tree-branch > article {
   width: 100%;
   min-width: 0;
