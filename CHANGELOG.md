@@ -6,6 +6,17 @@ breaking changes while the major version is `0`.
 
 ## [Unreleased]
 
+## [0.2.22] - 2027-01-01
+
+### Changed
+
+- On desktop, the Board fits all four columns at 1024 px and Sessions fits all five at 1280 px. Connection status now appears beside the last sync time so it stays clear of card actions.
+- Choose an Agent from a dropdown on desktop. The dashboard remembers the selection when you switch views and hides the filter where it does not apply.
+
+### Security
+
+- Update the E2B dependencies [glob and tar](docs/e2b-dependency-audit.md) to 15.0.21 and 8.2.4 to address findings in the installed package.
+
 ## [0.2.21] - 2026-12-14
 
 ### Changed
